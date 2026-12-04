@@ -1,0 +1,13 @@
+Age is rounded down to the clock resolution.
+
+--- a/src/proxy/http/HttpCacheFine.cc
++++ b/src/proxy/http/HttpCacheFine.cc
+@@ -540,7 +540,7 @@
+
+   // Up, so that a coarse clock never makes a response look younger than it is.
+   if (int64_t remainder = age % resolution; remainder != 0) {
+-    age = add_saturating(age, resolution - remainder);
++    age -= remainder;
+   }
+   return age;
+ }

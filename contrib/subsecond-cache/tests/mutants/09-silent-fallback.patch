@@ -1,0 +1,13 @@
+A fallback to whole seconds is not reported in the log field.
+
+--- a/src/proxy/http/HttpTransactFine.cc
++++ b/src/proxy/http/HttpTransactFine.cc
+@@ -173,7 +173,7 @@
+   if (s->fine.status == Status::CLOCK) {
+     return;
+   }
+-  s->fine.status = status;
++  s->fine.status = status == Status::USED ? status : Status::COARSE;
+   if (status == Status::USED || status == Status::COARSE || status == Status::NONE || !dbg_ctl_http_fine.on()) {
+     return;
+   }

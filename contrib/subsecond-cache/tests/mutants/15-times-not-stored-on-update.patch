@@ -1,0 +1,12 @@
+A header update stores whole second times only.
+
+--- a/src/proxy/http/HttpSM.cc
++++ b/src/proxy/http/HttpSM.cc
+@@ -7196,7 +7196,6 @@
+   if (cache_sm.cache_write_vc) {
+     t_state.cache_info.object_store.request_sent_time_set(t_state.request_sent_time);
+     t_state.cache_info.object_store.response_received_time_set(t_state.response_received_time);
+-    HttpTransactFine::store_times(&t_state, &t_state.cache_info.object_store);
+     ink_assert(t_state.cache_info.object_store.request_sent_time_get() > 0);
+     ink_assert(t_state.cache_info.object_store.response_received_time_get() > 0);
+     cache_sm.cache_write_vc->set_http_info(&t_state.cache_info.object_store);

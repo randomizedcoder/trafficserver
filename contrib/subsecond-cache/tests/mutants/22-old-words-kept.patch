@@ -1,0 +1,13 @@
+The fine time words of a document written by an older version are trusted.
+
+--- a/src/iocore/cache/CacheVC.cc
++++ b/src/iocore/cache/CacheVC.cc
+@@ -349,7 +349,7 @@
+     // These two words were padding when an older document was written and hold leftover memory.
+     // A live alternate has been through here already and may be shared with other readers.
+     if (auto *alt = reinterpret_cast<HTTPCacheAlt *>(tmp);
+-        version < CACHE_DB_FINE_TIME_VERSION && alt->m_magic != CacheAltMagic::ALIVE) {
++        false && version < CACHE_DB_FINE_TIME_VERSION && alt->m_magic != CacheAltMagic::ALIVE) {
+       alt->m_fine_times = 0;
+       alt->m_fine_clock = 0;
+     }

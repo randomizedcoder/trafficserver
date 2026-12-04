@@ -1,0 +1,16 @@
+A companion in Cache-Control is paired with a base in the targeted field.
+
+--- a/src/proxy/http/HttpCacheFine.cc
++++ b/src/proxy/http/HttpCacheFine.cc
+@@ -438,6 +438,11 @@
+   for (; field != nullptr; field = field->m_next_dup) {
+     lines.push_back(field->value_get());
+   }
++  if (structured) {
++    for (field = hdr.field_find(static_cast<std::string_view>(MIME_FIELD_CACHE_CONTROL)); field != nullptr; field = field->m_next_dup) {
++      lines.push_back(field->value_get());
++    }
++  }
+   return collect(lines, structured);
+ }
+

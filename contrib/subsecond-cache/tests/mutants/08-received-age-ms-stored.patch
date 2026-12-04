@@ -1,0 +1,12 @@
+An Age-Ms received from upstream is left in the response that is stored.
+
+--- a/src/proxy/http/HttpTransactFine.cc
++++ b/src/proxy/http/HttpTransactFine.cc
+@@ -268,7 +268,6 @@
+   auto age_ms = field_lines(response, AGE_MS_FIELD);
+
+   s->fine.received_age = HttpCacheFine::received_age(mode, age, age_ms);
+-  response.field_delete(AGE_MS_FIELD);
+   settle(s, policy_of(s, response));
+ }
+

@@ -1,0 +1,12 @@
+The decision uses the time the request arrived, in whole seconds, instead of reading the clock.
+
+--- a/src/proxy/http/HttpTransactFine.cc
++++ b/src/proxy/http/HttpTransactFine.cc
+@@ -357,6 +357,7 @@
+   HttpCacheFine::Policy policy = policy_of(s, *obj->response_get());
+   Clock                 clock  = read_clock();
+
++  clock.wall = static_cast<int64_t>(s->current.now) * 1000;
+   if (!policy.fine() || !policy.lifetime_ms) {
+     if (mode != Mode::OFF) {
+       set_status(s, policy.status, clock.wall);

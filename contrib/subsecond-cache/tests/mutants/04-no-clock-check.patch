@@ -1,0 +1,13 @@
+A stored entry is used without checking that its elapsed time can be accounted for.
+
+--- a/src/proxy/http/HttpTransactFine.cc
++++ b/src/proxy/http/HttpTransactFine.cc
+@@ -292,7 +292,7 @@
+
+   Clock clock = read_clock();
+
+-  if (!HttpCacheFine::clock_continuous(obj->fine_clock_get(), clock.offset())) {
++  if (false && !HttpCacheFine::clock_continuous(obj->fine_clock_get(), clock.offset())) {
+     if (mode != Mode::OFF) {
+       s->fine.clock_fault = true;
+       set_status(s, Status::CLOCK, clock.wall);

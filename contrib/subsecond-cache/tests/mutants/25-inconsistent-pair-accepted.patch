@@ -1,0 +1,13 @@
+Age-Ms is used although Age is not its whole seconds.
+
+--- a/src/proxy/http/HttpCacheFine.cc
++++ b/src/proxy/http/HttpCacheFine.cc
+@@ -513,7 +513,7 @@
+     auto seconds = parse_age_seconds(age[0]);
+     auto ms      = parse_age_ms_item(age_ms[0]);
+
+-    if (!seconds || !ms || *seconds != *ms / 1000) {
++    if (!seconds || !ms) {
+       return std::nullopt;
+     }
+     return ms;

@@ -1,0 +1,13 @@
+The max-age pair decides for a shared cache although s-maxage is present.
+
+--- a/src/proxy/http/HttpCacheFine.cc
++++ b/src/proxy/http/HttpCacheFine.cc
+@@ -450,7 +450,7 @@
+     return policy;
+   }
+
+-  bool             by_s_maxage  = shared && d.s_maxage.present();
++  bool             by_s_maxage  = false;
+   const Directive &base         = by_s_maxage ? d.s_maxage : d.max_age;
+   const Directive &companion    = by_s_maxage ? d.s_maxage_ms : d.max_age_ms;
+   bool             stale_ok     = !by_s_maxage && !d.must_revalidate && !(shared && d.proxy_revalidate);

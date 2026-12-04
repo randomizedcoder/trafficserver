@@ -1,0 +1,13 @@
+Age-Ms is sent whether or not it is configured.
+
+--- a/src/proxy/http/HttpTransactFine.cc
++++ b/src/proxy/http/HttpTransactFine.cc
+@@ -437,7 +437,7 @@
+   HttpCacheFine::AgeFields fields = HttpCacheFine::age_fields(*age);
+
+   outgoing->set_age(fields.age);
+-  if (s->txn_conf->cache_fine_age_header != 0 && fields.age_ms) {
++  if (fields.age_ms) {
+     outgoing->value_set_int64(AGE_MS_FIELD, *fields.age_ms);
+   }
+ }

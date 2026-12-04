@@ -1,0 +1,13 @@
+A request companion is applied without its base directive.
+
+--- a/src/proxy/http/HttpCacheFine.cc
++++ b/src/proxy/http/HttpCacheFine.cc
+@@ -588,7 +588,7 @@
+
+   auto limit = [&](const Directive &base, const Directive &companion) -> std::optional<int64_t> {
+     if (!base.valid()) {
+-      return std::nullopt;
++      return use_companions && companion.valid() ? std::optional<int64_t>{companion.value} : std::nullopt;
+     }
+     if (use_companions && paired(base, companion)) {
+       return companion.value;

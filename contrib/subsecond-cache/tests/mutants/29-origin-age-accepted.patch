@@ -1,0 +1,16 @@
+A response from an origin that carries Age is given age zero.
+
+--- a/src/proxy/http/HttpCacheFine.cc
++++ b/src/proxy/http/HttpCacheFine.cc
+@@ -501,10 +501,7 @@
+   switch (mode) {
+   case Mode::ORIGIN:
+     // Either field says the response was not generated or validated by the origin for this request.
+-    if (age.empty() && age_ms.empty()) {
+-      return 0;
+-    }
+-    return std::nullopt;
++    return 0;
+   case Mode::TRUSTED: {
+     if (age.size() != 1 || age_ms.size() != 1) {
+       return std::nullopt;
