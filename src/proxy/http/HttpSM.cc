@@ -34,6 +34,7 @@
 #include "proxy/http/ConnectingEntry.h"
 #include "proxy/http/HttpTransact.h"
 #include "proxy/http/HttpBodyFactory.h"
+#include "proxy/http/HttpTransactFine.h"
 #include "proxy/http/HttpTransactHeaders.h"
 #include "iocore/eventsystem/ConfigProcessor.h"
 #include "proxy/http/Http1ServerSession.h"
@@ -1728,6 +1729,7 @@ HttpSM::handle_api_return()
       t_state.cache_info.object_read = nullptr;
       t_state.request_sent_time      = UNDEFINED_TIME;
       t_state.response_received_time = UNDEFINED_TIME;
+      t_state.fine.forget_response();
       cache_sm.close_read();
       transform_cache_sm.close_read();
     }
@@ -5476,6 +5478,7 @@ HttpSM::do_cache_lookup_and_read()
 
   t_state.request_sent_time      = UNDEFINED_TIME;
   t_state.response_received_time = UNDEFINED_TIME;
+  t_state.fine.forget_response();
 
   // A compatibility retry continues the lookup that just missed rather than
   // starting a new one, so the counter, the probe, and the milestone all stay
@@ -7193,6 +7196,7 @@ HttpSM::issue_cache_update()
   if (cache_sm.cache_write_vc) {
     t_state.cache_info.object_store.request_sent_time_set(t_state.request_sent_time);
     t_state.cache_info.object_store.response_received_time_set(t_state.response_received_time);
+    HttpTransactFine::store_times(&t_state, &t_state.cache_info.object_store);
     ink_assert(t_state.cache_info.object_store.request_sent_time_get() > 0);
     ink_assert(t_state.cache_info.object_store.response_received_time_get() > 0);
     cache_sm.cache_write_vc->set_http_info(&t_state.cache_info.object_store);
@@ -7522,6 +7526,7 @@ HttpSM::setup_cache_write_transfer(HttpCacheSM *c_sm, VConnection *source_vc, HT
 
   store_info->request_sent_time_set(t_state.request_sent_time);
   store_info->response_received_time_set(t_state.response_received_time);
+  HttpTransactFine::store_times(&t_state, store_info);
 
   c_sm->cache_write_vc->set_http_info(store_info);
   store_info->clear();
@@ -8337,6 +8342,7 @@ HttpSM::update_stats()
   ink_hrtime request_process_time = milestones[TS_MILESTONE_UA_CLOSE] - milestones[TS_MILESTONE_UA_READ_HEADER_DONE];
 
   HttpTransact::client_result_stat(&t_state, total_time, request_process_time);
+  HttpTransactFine::count(&t_state);
 
   ink_hrtime ua_write_time;
   if (milestones[TS_MILESTONE_UA_BEGIN_WRITE] != 0 && milestones[TS_MILESTONE_UA_CLOSE] != 0) {
@@ -9047,7 +9053,8 @@ HttpSM::redirect_request(const char *arg_redirect_url, const int arg_redirect_le
   t_state.parent_result.reset();
   t_state.request_sent_time      = 0;
   t_state.response_received_time = 0;
-  t_state.next_action            = HttpTransact::StateMachineAction_t::REDIRECT_READ;
+  t_state.fine.forget_response();
+  t_state.next_action = HttpTransact::StateMachineAction_t::REDIRECT_READ;
   // we have a new OS and need to have DNS lookup the new OS
   t_state.dns_info.resolved_p = false;
   t_state.force_dns           = false;

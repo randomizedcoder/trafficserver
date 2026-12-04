@@ -214,6 +214,35 @@ Cache
 .. ts:stat:: global proxy.process.http.cache_miss_changed integer
 .. ts:stat:: global proxy.process.http.cache_miss_client_no_cache integer
 .. ts:stat:: global proxy.process.http.cache_miss_client_not_cacheable integer
+.. ts:stat:: global proxy.process.http.cache.fine.used integer
+
+   Transactions whose response had millisecond freshness. This and the
+   following five count the values of the ``cfs`` log field, for rules with
+   :ts:cv:`proxy.config.http.cache.fine_time` set.
+
+.. ts:stat:: global proxy.process.http.cache.fine.fallback_policy integer
+
+   Whole seconds were used because the response status was not 200.
+
+.. ts:stat:: global proxy.process.http.cache.fine.fallback_companion integer
+
+   Whole seconds were used because every millisecond directive present was
+   unpaired, repeated or malformed.
+
+.. ts:stat:: global proxy.process.http.cache.fine.fallback_age integer
+
+   Whole seconds were used because ``Age`` and ``Age-Ms`` from upstream were
+   missing, invalid or inconsistent, or an origin sent either.
+
+.. ts:stat:: global proxy.process.http.cache.fine.fallback_range integer
+
+   Whole seconds were used because the received age was too large.
+
+.. ts:stat:: global proxy.process.http.cache.fine.clock integer
+
+   A stored response was refused because the time since it was stored could
+   not be accounted for, as after a step of the clock.
+
 .. ts:stat:: global proxy.process.http.cache_miss_cold integer
 .. ts:stat:: global proxy.process.http.cache_miss_ims integer
 .. ts:stat:: global proxy.process.http.cache_read_error integer

@@ -37,8 +37,10 @@
 // That is what frees the well-known string table in proxy/hdrs/HdrToken.cc to change: any ATS at
 // 24.3 or newer reads objects written against any table, and anything older refuses them outright
 // rather than resolving their indexes against the wrong table.
+// 24.4 gave a meaning to two words of the alternate that were alignment padding before; see
+// CACHE_DB_FINE_TIME_VERSION below.
 static const uint8_t CACHE_DB_MAJOR_VERSION = 24;
-static const uint8_t CACHE_DB_MINOR_VERSION = 3;
+static const uint8_t CACHE_DB_MINOR_VERSION = 4;
 // This is used in various comparisons because otherwise if the minor version is 0,
 // the compile fails because the condition is always true or false. Running it through
 // VersionNumber prevents that.
@@ -57,3 +59,9 @@ inline constexpr ts::VersionNumber CACHE_DB_FRAG_OFFSET_TABLE_VERSION{CACHE_DB_F
                                                                       CACHE_DB_FRAG_OFFSET_TABLE_MINOR_VERSION};
 static_assert(CACHE_DB_VERSION >= CACHE_DB_FRAG_OFFSET_TABLE_VERSION,
               "CACHE_DB_VERSION must not be older than the HTTPInfo layout boundary");
+
+// The first version whose alternates carry millisecond times in HTTPCacheAlt::m_fine_times and
+// HTTPCacheAlt::m_fine_clock. In an older document those two words hold whatever was in memory
+// when it was written, so the reader clears them. Like the boundary above, this is a fixed point.
+inline constexpr ts::VersionNumber CACHE_DB_FINE_TIME_VERSION{24, 4};
+static_assert(CACHE_DB_VERSION >= CACHE_DB_FINE_TIME_VERSION, "CACHE_DB_VERSION must not be older than the fine time boundary");

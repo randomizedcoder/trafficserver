@@ -2069,6 +2069,8 @@ HTTPCacheAlt::copy(HTTPCacheAlt *to_copy)
 
   m_request_sent_time      = to_copy->m_request_sent_time;
   m_response_received_time = to_copy->m_response_received_time;
+  m_fine_times             = to_copy->m_fine_times;
+  m_fine_clock             = to_copy->m_fine_clock;
   this->copy_frag_offsets_from(to_copy);
 }
 
@@ -2096,6 +2098,16 @@ HTTPCacheAlt::copy_frag_offsets_from(HTTPCacheAlt *src)
 }
 
 const int HTTP_ALT_MARSHAL_SIZE = HdrHeapMarshalBlocks{swoc::round_up(sizeof(HTTPCacheAlt))};
+
+#if defined(__LP64__)
+// The alternate is written to disk as it is in memory. The two fine members were placed in
+// alignment padding so that documents keep their size and every other member its offset.
+static_assert(sizeof(HTTPCacheAlt) == 248, "HTTPCacheAlt changed size: this changes the cache format");
+static_assert(offsetof(HTTPCacheAlt, m_fine_times) == 44 && offsetof(HTTPCacheAlt, m_request_hdr) == 48,
+              "m_fine_times must fill the padding before m_request_hdr");
+static_assert(offsetof(HTTPCacheAlt, m_fine_clock) == 196 && offsetof(HTTPCacheAlt, m_frag_offsets) == 200,
+              "m_fine_clock must fill the padding before m_frag_offsets");
+#endif
 
 void
 HTTPInfo::create()

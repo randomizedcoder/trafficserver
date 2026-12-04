@@ -829,6 +829,9 @@ Log::init_fields()
   register_field(new LogField("client_transaction_priority_dependence", "ctpd", LogField::Type::sINT,
                               &LogAccess::marshal_client_http_transaction_priority_dependence, &LogAccess::unmarshal_int_to_str));
 
+  register_field(new LogField("cache_fine_status", "cfs", LogField::Type::STRING, &LogAccess::marshal_cache_fine_status,
+                              &LogAccess::unmarshal_str));
+
   register_field(new LogField("proxy_protocol_version", "ppv", LogField::Type::STRING, &LogAccess::marshal_proxy_protocol_version,
                               &LogAccess::unmarshal_str));
 

@@ -153,6 +153,12 @@ struct HttpStatsBlock {
   Metrics::Counter::AtomicType *cache_miss_ims;
   Metrics::Counter::AtomicType *cache_miss_uncacheable;
   Metrics::Counter::AtomicType *cache_open_read_begin_time;
+  Metrics::Counter::AtomicType *cache_fine_clock;
+  Metrics::Counter::AtomicType *cache_fine_fallback_age;
+  Metrics::Counter::AtomicType *cache_fine_fallback_companion;
+  Metrics::Counter::AtomicType *cache_fine_fallback_policy;
+  Metrics::Counter::AtomicType *cache_fine_fallback_range;
+  Metrics::Counter::AtomicType *cache_fine_used;
   Metrics::Counter::AtomicType *cache_open_read_end_time;
   Metrics::Counter::AtomicType *cache_open_write_adjust_thread;
   Metrics::Counter::AtomicType *cache_open_write_begin_time;
@@ -545,6 +551,13 @@ struct OverridableHttpConfigParams {
   MgmtByte negative_revalidating_enabled = 0;
 
   MgmtByte cache_when_to_revalidate = 0;
+
+  /// Millisecond freshness: 0 off, 1 the upstream is an origin server, 2 the upstream is a cache that sends fine age.
+  MgmtByte cache_fine_time = 0;
+  /// Whether Age-Ms is sent with responses that have fine age.
+  MgmtByte cache_fine_age_header = 0;
+  /// Whether request companions such as max-age-ms are applied.
+  MgmtByte cache_fine_request = 0;
 
   MgmtByte keep_alive_enabled_in  = 1;
   MgmtByte keep_alive_enabled_out = 1;

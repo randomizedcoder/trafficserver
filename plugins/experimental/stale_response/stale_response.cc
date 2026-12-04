@@ -25,6 +25,7 @@
 #include "BodyData.h"
 #include "CacheUpdate.h"
 #include "DirectiveParser.h"
+#include "FineWindow.h"
 #include "MurmurHash3.h"
 #include "ServerIntercept.h"
 
@@ -41,6 +42,7 @@
 #include <cstring>
 #include <ctime>
 #include <getopt.h>
+#include <optional>
 #include <string>
 
 using namespace std;
@@ -900,6 +902,20 @@ transaction_handler(TSCont contp, TSEvent event, void *edata)
       bool cache_fresh = (status == TS_CACHE_LOOKUP_HIT_FRESH);
       SRDBG(TAG, "[%s] {%u} CacheLookupComplete Internal fresh=%d", __FUNCTION__, state->req_info->key_hash, cache_fresh);
 
+      // A refresh passes through this proxy twice: once to fetch the response, and once more to store
+      // what was fetched, replayed by the intercept as if it came from the origin. The replayed response
+      // already carries the age this proxy gave it, so the second pass has to take it as one from a cache
+      // that reports millisecond age, and the first pass has to report it.
+      if (TSMgmtInt fine_time = 0;
+          TSHttpTxnConfigIntGet(txnp, TS_CONFIG_HTTP_CACHE_FINE_TIME, &fine_time) == TS_SUCCESS && fine_time != 0) {
+        TSReturnCode set = state->intercept_request ? TSHttpTxnConfigIntSet(txnp, TS_CONFIG_HTTP_CACHE_FINE_TIME, 2) :
+                                                      TSHttpTxnConfigIntSet(txnp, TS_CONFIG_HTTP_CACHE_FINE_AGE_HEADER, 1);
+
+        if (set != TS_SUCCESS) {
+          SRDBG(TAG_BAD, "[%s] {%u} TSHttpTxnConfigIntSet for fine time failed", __FUNCTION__, state->req_info->key_hash);
+        }
+      }
+
       // We dont want our internal requests to ever hit cache
       if (cache_fresh && state->intercept_request) {
         SRDBG(TAG, "[%s] {%u} Set Cache to miss", __FUNCTION__, state->req_info->key_hash);
@@ -918,10 +934,18 @@ transaction_handler(TSCont contp, TSEvent event, void *edata)
     } else {
       if (status == TS_CACHE_LOOKUP_HIT_STALE) {
         // Get headers setup chi -- free chi when done
-        CachedHeaderInfo *chi = get_cached_header_info(state);
-        state->swr_active =
-          ((((state->txn_start - chi->date) + 1) < (chi->max_age + chi->stale_while_revalidate)) && chi->stale_while_revalidate);
-        state->sie_active = ((((state->txn_start - chi->date) + 1) < (chi->max_age + chi->stale_if_error)) && chi->stale_if_error);
+        CachedHeaderInfo      *chi = get_cached_header_info(state);
+        std::optional<FineAge> fine_age;
+
+        if (TSCacheFineInfo info; TSHttpTxnCacheFineInfoGet(txnp, &info) == TS_SUCCESS) {
+          fine_age = FineAge{info.age_ms, info.lifetime_ms, info.stale_while_revalidate_ms, info.stale_if_error_ms};
+        }
+
+        StaleWindows windows = stale_windows(
+          fine_age, CoarseAge{state->txn_start, chi->date, chi->max_age, chi->stale_while_revalidate, chi->stale_if_error});
+
+        state->swr_active      = windows.stale_while_revalidate;
+        state->sie_active      = windows.stale_if_error;
         state->over_max_memory = (aync_memory_total_get(plugin_config) >= plugin_config->max_body_data_memory_usage);
 
         SRDBG(TAG, "[%s] {%u} CacheLookup Stale swr=%d sie=%d over=%d", __FUNCTION__, state->req_info->key_hash, state->swr_active,

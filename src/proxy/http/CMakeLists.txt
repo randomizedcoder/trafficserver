@@ -20,6 +20,8 @@ add_library(
   STATIC
     HttpSessionAccept.cc
     HttpBodyFactory.cc
+    HttpCacheFine.cc
+    HttpTransactFine.cc
     HttpCacheSM.cc
     Http1ClientSession.cc
     Http1ClientTransaction.cc

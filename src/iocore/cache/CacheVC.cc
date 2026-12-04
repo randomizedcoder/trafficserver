@@ -346,6 +346,14 @@ CacheVC::unmarshal_http_info(Doc *doc, Ptr<IOBufferData> &buf)
       Warning("CacheVC::unmarshal_http_info: header block ends mid alternate - corrupt cache entry");
       return false;
     }
+    // These two words were padding when an older document was written and hold leftover memory.
+    // A live alternate has been through here already and may be shared with other readers.
+    if (auto *alt = reinterpret_cast<HTTPCacheAlt *>(tmp);
+        version < CACHE_DB_FINE_TIME_VERSION && alt->m_magic != CacheAltMagic::ALIVE) {
+      alt->m_fine_times = 0;
+      alt->m_fine_clock = 0;
+    }
+
     int r = unmarshal_func(tmp, len, buf.get());
 
     if (r < 0) {
