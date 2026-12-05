@@ -46,6 +46,8 @@ struct Row {
 constexpr const char *FINE_TIME    = "proxy.config.http.cache.fine_time";
 constexpr const char *AGE_HEADER   = "proxy.config.http.cache.fine_age_header";
 constexpr const char *FINE_REQUEST = "proxy.config.http.cache.fine_request";
+constexpr const char *JITTER       = "proxy.config.http.cache.fine_jitter";
+constexpr const char *JITTER_BOTH  = "proxy.config.http.cache.fine_jitter_both";
 
 const std::vector<Row> rows = {
   {Kind::POSITIVE, "fine_time 0 is off", FINE_TIME, "0", true},
@@ -59,9 +61,19 @@ const std::vector<Row> rows = {
   {Kind::POSITIVE, "fine_request 1 applies request companions", FINE_REQUEST, "1", true},
   {Kind::BOUNDARY, "fine_request 2 is refused", FINE_REQUEST, "2", false},
   {Kind::NEGATIVE, "fine_request is not a fraction", FINE_REQUEST, "0.5", false},
+  {Kind::POSITIVE, "fine_jitter 10 is a percentage", JITTER, "10", true},
+  {Kind::BOUNDARY, "fine_jitter 0 is off", JITTER, "0", true},
+  {Kind::BOUNDARY, "fine_jitter 50 is the largest value", JITTER, "50", true},
+  {Kind::BOUNDARY, "fine_jitter 51 is refused", JITTER, "51", false},
+  {Kind::NEGATIVE, "fine_jitter -1 is refused", JITTER, "-1", false},
+  {Kind::NEGATIVE, "fine_jitter does not take a percent sign", JITTER, "10%", false},
+  {Kind::POSITIVE, "fine_jitter_both 1 lets lifetimes rise", JITTER_BOTH, "1", true},
+  {Kind::BOUNDARY, "fine_jitter_both 2 is refused", JITTER_BOTH, "2", false},
   {Kind::CORNER, "fine_time is off unless configured", FINE_TIME, nullptr, true, "0"},
   {Kind::CORNER, "fine_age_header is off unless configured", AGE_HEADER, nullptr, true, "0"},
   {Kind::CORNER, "fine_request is off unless configured", FINE_REQUEST, nullptr, true, "0"},
+  {Kind::CORNER, "fine_jitter is off unless configured", JITTER, nullptr, true, "0"},
+  {Kind::CORNER, "fine_jitter_both is off unless configured", JITTER_BOTH, nullptr, true, "0"},
 };
 
 struct Lookup {

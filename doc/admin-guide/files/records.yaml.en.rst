@@ -3371,6 +3371,11 @@ Cache Control
    the reason is given by the ``cfs`` log field. An ``Age-Ms`` field received from the upstream is
    never forwarded. Entries written with this setting on are read in whole seconds when it is off.
 
+   With this setting on, a ``304`` answered from a stored response carries ``Age``, and ``Age-Ms``
+   where :ts:cv:`proxy.config.http.cache.fine_age_header` is on. With ``2``, a ``304`` from the
+   upstream without a usable ``Age`` and ``Age-Ms`` does not renew the stored response: it keeps
+   the age it had, and ``cfs`` is ``kept``.
+
 .. ts:cv:: CONFIG proxy.config.http.cache.fine_age_header INT 0
    :reloadable:
    :overridable:
@@ -3387,6 +3392,34 @@ Cache Control
    When ``1``, the ``max-age-ms``, ``min-fresh-ms`` and ``max-stale-ms`` request directives are
    applied to cached responses whose age is known in milliseconds. Each needs its companion
    directive in the same field.
+
+.. ts:cv:: CONFIG proxy.config.http.cache.fine_jitter INT 0
+   :reloadable:
+   :overridable:
+
+   A percentage from ``0`` to ``50``. When it is not ``0``, each response sent to a client has the
+   arguments of ``max-age-ms``, ``s-maxage-ms``, ``stale-while-revalidate-ms`` and
+   ``stale-if-error-ms`` in its ``Cache-Control`` lowered by a random amount of up to that
+   percentage, so that the caches downstream do not all revalidate at the same instant. One random
+   number is used for a response. The stored response is not changed and neither is the time at
+   which this proxy revalidates it. The directives in whole seconds, ``Age`` and ``Age-Ms`` are
+   never varied.
+
+   A response sent with an age has its lifetimes lowered by a share of what is left after that age,
+   ``Age-Ms`` or else ``Age``, so that it never arrives already stale; a response past its lifetime
+   keeps it. Stale windows are not reduced by the age. Lowering suits the server whose recipients
+   see an age of zero. On a cache whose recipients take its age, it adds requests without spreading
+   them; see :ts:cv:`proxy.config.http.cache.fine_jitter_both`. This setting does not depend on
+   :ts:cv:`proxy.config.http.cache.fine_time`.
+
+.. ts:cv:: CONFIG proxy.config.http.cache.fine_jitter_both INT 0
+   :reloadable:
+   :overridable:
+
+   When ``1``, :ts:cv:`proxy.config.http.cache.fine_jitter` raises lifetimes as well as lowering
+   them, by up to the same percentage of the whole lifetime. A response can then be reused
+   downstream for longer than its origin allowed; set this only where the origin's policy is yours
+   to change.
 
 .. ts:cv:: CONFIG proxy.config.http.cache.guaranteed_min_lifetime INT 0
    :reloadable:

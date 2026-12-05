@@ -243,6 +243,16 @@ Cache
    A stored response was refused because the time since it was stored could
    not be accounted for, as after a step of the clock.
 
+.. ts:stat:: global proxy.process.http.cache.fine.kept integer
+
+   A 304 from an upstream cache came without a usable ``Age`` and ``Age-Ms``,
+   so the stored response kept the age it had and was not renewed.
+
+.. ts:stat:: global proxy.process.http.cache.fine.jittered integer
+
+   Responses sent with a millisecond lifetime changed by
+   :ts:cv:`proxy.config.http.cache.fine_jitter`.
+
 .. ts:stat:: global proxy.process.http.cache_miss_cold integer
 .. ts:stat:: global proxy.process.http.cache_miss_ims integer
 .. ts:stat:: global proxy.process.http.cache_read_error integer

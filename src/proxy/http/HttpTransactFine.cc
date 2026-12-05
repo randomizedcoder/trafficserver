@@ -26,6 +26,7 @@
 #include "proxy/http/HttpCacheFine.h"
 #include "proxy/hdrs/HTTP.h"
 #include "proxy/http/HttpSM.h"
+#include "proxy/http/HttpTransactHeaders.h"
 #include "tscore/Diags.h"
 
 #include <algorithm>
@@ -218,7 +219,7 @@ settle(State *s, const HttpCacheFine::Policy &policy)
     HttpCacheFine::pack({static_cast<uint16_t>(fine.request_sent % 1000), static_cast<uint16_t>(fine.response_received % 1000),
                          static_cast<uint16_t>(*fine.received_age % 1000)});
   fine.store_clock = fine.response_clock;
-  set_status(s, Status::USED, fine.response_received);
+  set_status(s, fine.age_kept ? Status::KEPT : Status::USED, fine.response_received);
 }
 
 } // end anonymous namespace
@@ -246,6 +247,8 @@ response_received(State *s)
   HTTPHdr &response = s->hdr_info.server_response;
   Mode     mode     = mode_of(s);
 
+  std::optional<HttpCacheFine::Times> validated = s->fine.times;
+
   // What is known about the cached entry stays: a validation that fails must not bring a refused entry back.
   s->fine.forget_times();
   if (mode == Mode::OFF) {
@@ -268,6 +271,10 @@ response_received(State *s)
   auto age_ms = field_lines(response, AGE_MS_FIELD);
 
   s->fine.received_age = HttpCacheFine::received_age(mode, age, age_ms);
+  if (!s->fine.received_age && response.status_get() == HTTPStatus::NOT_MODIFIED) {
+    s->fine.received_age = HttpCacheFine::kept_age(mode, validated ? &*validated : nullptr, s->fine.request_sent);
+    s->fine.age_kept     = s->fine.received_age.has_value();
+  }
   response.field_delete(AGE_MS_FIELD);
   settle(s, policy_of(s, response));
 }
@@ -442,6 +449,55 @@ set_age_fields(State *s, HTTPHdr *outgoing, bool insert_age)
   }
 }
 
+void
+set_not_modified_age(State *s, HTTPHdr *stored, HTTPHdr *outgoing)
+{
+  if (mode_of(s) == Mode::OFF || s->txn_conf->insert_age_in_response == 0) {
+    return;
+  }
+  HttpTransactHeaders::insert_time_and_age_headers_in_response(s->request_sent_time, s->response_received_time, s->current.now,
+                                                               stored, outgoing);
+  set_age_fields(s, outgoing, true);
+}
+
+void
+jitter_cache_control(State *s, HTTPHdr *outgoing)
+{
+  int percent = s->txn_conf->cache_fine_jitter;
+
+  if (percent <= 0) {
+    return;
+  }
+
+  // A line that does not fit is sent as received: an unvaried lifetime is still a valid one.
+  char     line[1024];
+  bool     both    = s->txn_conf->cache_fine_jitter_both != 0;
+  bool     changed = false;
+  uint32_t draw    = static_cast<uint32_t>(this_ethread()->generator.random() >> 32);
+
+  // The age the recipient will subtract is the one in this header: Age-Ms where it is sent, Age otherwise.
+  int64_t age = 0;
+
+  if (MIMEField *fine = outgoing->field_find(AGE_MS_FIELD); fine != nullptr) {
+    age = HttpCacheFine::parse_delta_ms(fine->value_get()).value_or(0);
+  } else if (outgoing->presence(MIME_PRESENCE_AGE)) {
+    age = static_cast<int64_t>(outgoing->get_age()) * 1000;
+  }
+
+  for (MIMEField *field = outgoing->field_find(static_cast<std::string_view>(MIME_FIELD_CACHE_CONTROL)); field != nullptr;
+       field            = field->m_next_dup) {
+    size_t len = 0;
+
+    if (HttpCacheFine::jitter_line(field->value_get(), age, percent, both, draw, line, sizeof(line), len)) {
+      outgoing->field_value_set(field, std::string_view{line, len});
+      changed = true;
+    }
+  }
+  if (changed) {
+    Metrics::Counter::increment(http_rsb.cache_fine_jittered);
+  }
+}
+
 bool
 cached_info(State *s, TSCacheFineInfo *info)
 {
@@ -493,6 +549,9 @@ count(const State *s)
     break;
   case Status::CLOCK:
     Metrics::Counter::increment(http_rsb.cache_fine_clock);
+    break;
+  case Status::KEPT:
+    Metrics::Counter::increment(http_rsb.cache_fine_kept);
     break;
   case Status::NONE:
   case Status::COARSE:

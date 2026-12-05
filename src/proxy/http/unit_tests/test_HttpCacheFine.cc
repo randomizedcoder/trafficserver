@@ -655,6 +655,45 @@ TEST_CASE("fine: age tables have every kind", "[fine][age]")
   require_every_kind(round_rows);
 }
 
+namespace
+{
+struct KeptAgeRow {
+  Kind                   kind;
+  const char            *description;
+  Mode                   mode;
+  std::optional<Times>   previous;
+  int64_t                request_sent;
+  std::optional<int64_t> expected;
+};
+
+// clang-format off
+const std::vector<KeptAgeRow> kept_age_rows = {
+  {P, "a cache's 304 without an age: the stored age carries on",   Mode::TRUSTED, Times{1000, 1010, 150}, 2500, 1650},
+  {P, "a stored response that arrived with age zero",              Mode::TRUSTED, Times{1000, 1010, 0},   3000, 2000},
+  {N, "an origin's 304 has no age to keep: it starts at zero",     Mode::ORIGIN,  Times{1000, 1010, 150}, 2500, NONE},
+  {N, "fine time off",                                             Mode::OFF,     Times{1000, 1010, 150}, 2500, NONE},
+  {N, "the stored response has no fine age",                       Mode::TRUSTED, std::nullopt,           2500, NONE},
+  {B, "validated at the instant it was received",                  Mode::TRUSTED, Times{1000, 1010, 150}, 1010, 160},
+  {B, "one millisecond later",                                     Mode::TRUSTED, Times{1000, 1010, 150}, 1011, 161},
+  {C, "the clock ran backwards since the response was stored",     Mode::TRUSTED, Times{1000, 1010, 150}, 1005, NONE},
+  {C, "an age near the top of the range saturates",                Mode::TRUSTED, Times{0, 10, INT64_TOP - 5}, 20, INT64_TOP},
+};
+// clang-format on
+} // namespace
+
+TEST_CASE("fine: kept_age", "[fine][age]")
+{
+  auto row = GENERATE(from_range(kept_age_rows));
+
+  CAPTURE(row.description);
+  CHECK(kept_age(row.mode, row.previous ? &*row.previous : nullptr, row.request_sent) == row.expected);
+}
+
+TEST_CASE("fine: kept_age table has every kind", "[fine][age]")
+{
+  require_every_kind(kept_age_rows);
+}
+
 // ---------------------------------------------------------------------------
 // U6 freshness
 // ---------------------------------------------------------------------------
@@ -1029,6 +1068,7 @@ const std::vector<NameRow> name_rows = {
   {N, "age fallback",                 Status::FALLBACK_AGE,       "fallback:age"},
   {N, "range fallback",               Status::FALLBACK_RANGE,     "fallback:range"},
   {N, "clock fault",                  Status::CLOCK,              "clock"},
+  {N, "age kept across a 304",        Status::KEPT,               "kept"},
   {B, "no status is the empty field", Status::NONE,               "-"},
   {C, "value outside the enumeration", static_cast<Status>(200),  "-"},
 };
@@ -1046,4 +1086,262 @@ TEST_CASE("fine: status_name", "[fine][log]")
 TEST_CASE("fine: status_name table has every kind", "[fine][log]")
 {
   require_every_kind(name_rows);
+}
+
+namespace
+{
+constexpr uint32_t LOWEST  = 0;
+constexpr uint32_t MIDDLE  = uint32_t{1} << 31;
+constexpr uint32_t HIGHEST = std::numeric_limits<uint32_t>::max();
+constexpr bool     DOWN    = false;
+constexpr bool     BOTH    = true;
+
+struct JitterRow {
+  Kind        kind;
+  const char *description;
+  int64_t     value;
+  int         percent;
+  bool        both;
+  uint32_t    draw;
+  int64_t     expected;
+};
+
+// clang-format off
+const std::vector<JitterRow> jitter_rows = {
+  {P, "the middle draw leaves the value",                    500,             10, BOTH, MIDDLE,  500},
+  {P, "a draw part of the way down",                         1000,            20, DOWN, MIDDLE,  900},
+  {B, "lowest draw, both ways",                              500,             10, BOTH, LOWEST,  450},
+  {B, "highest draw, both ways",                             500,             10, BOTH, HIGHEST, 550},
+  {B, "lowest draw, down only",                              500,             10, DOWN, LOWEST,  450},
+  {B, "highest draw, down only, is the value itself",        500,             10, DOWN, HIGHEST, 500},
+  {B, "largest percentage, lowest draw",                     500,             50, BOTH, LOWEST,  250},
+  {B, "largest percentage, highest draw",                    500,             50, BOTH, HIGHEST, 750},
+  {B, "a percentage above the largest is the largest",       500,             90, BOTH, LOWEST,  250},
+  {B, "smallest value with a range, lowest draw",            10,              10, DOWN, LOWEST,  9},
+  {N, "percentage zero",                                     500,             0,  BOTH, LOWEST,  500},
+  {N, "negative percentage",                                 500,             -5, BOTH, LOWEST,  500},
+  {N, "negative value is returned as it is",                 -5,              50, BOTH, LOWEST,  -5},
+  {N, "value above the wire maximum is returned as it is",   MAX_DELTA_MS + 1, 50, BOTH, LOWEST, MAX_DELTA_MS + 1},
+  {C, "a range that rounds to nothing leaves the value",     5,               10, BOTH, LOWEST,  5},
+  {C, "zero stays zero",                                     0,               50, BOTH, HIGHEST, 0},
+  {C, "one stays one at the largest percentage",             1,               50, BOTH, LOWEST,  1},
+  {C, "the wire maximum is not exceeded",                    MAX_DELTA_MS,    50, BOTH, HIGHEST, MAX_DELTA_MS},
+  {C, "the range is capped at 31 bits, lowest draw",         100000000000000, 50, BOTH, LOWEST,  100000000000000 - 2147483647},
+  {C, "the range is capped at 31 bits, highest draw",        100000000000000, 50, BOTH, HIGHEST, 100000000000000 + 2147483647},
+  {C, "a result may gain a digit",                           99,              50, BOTH, HIGHEST, 148},
+};
+// clang-format on
+
+struct JitterLineRow {
+  Kind             kind;
+  const char      *description;
+  std::string_view input;
+  int              percent;
+  bool             both;
+  uint32_t         draw;
+  size_t           capacity;
+  std::string_view expected; ///< Empty when the line is to be left as it is.
+};
+
+constexpr std::string_view UNCHANGED;
+
+// clang-format off
+const std::vector<JitterLineRow> jitter_line_rows = {
+  {P, "the companion moves and the base does not",
+   "max-age=0, max-age-ms=500", 10, DOWN, LOWEST, 1024, "max-age=0, max-age-ms=450"},
+  {P, "one draw moves all four companions by the same fraction",
+   "max-age=0, max-age-ms=500, s-maxage-ms=200, stale-while-revalidate=0, stale-while-revalidate-ms=1000, stale-if-error-ms=2000",
+   10, DOWN, LOWEST, 1024,
+   "max-age=0, max-age-ms=450, s-maxage-ms=180, stale-while-revalidate=0, stale-while-revalidate-ms=900, stale-if-error-ms=1800"},
+  {P, "both ways, highest draw, raises",
+   "max-age=0, max-age-ms=500", 10, BOTH, HIGHEST, 1024, "max-age=0, max-age-ms=550"},
+  {N, "a base directive alone",                       "max-age=1",                    50, BOTH, LOWEST, 1024, UNCHANGED},
+  {N, "base directives with large arguments",         "max-age=600, stale-while-revalidate=600, s-maxage=600", 50, BOTH, LOWEST, 1024, UNCHANGED},
+  {N, "a decimal argument",                           "max-age=0, max-age-ms=0.5",    50, BOTH, LOWEST, 1024, UNCHANGED},
+  {N, "a quoted argument",                            "max-age=0, max-age-ms=\"500\"", 50, BOTH, LOWEST, 1024, UNCHANGED},
+  {N, "a signed argument",                            "max-age=0, max-age-ms=+500",   50, BOTH, LOWEST, 1024, UNCHANGED},
+  {N, "sixteen digits",                               "max-age-ms=1000000000000000",  50, BOTH, LOWEST, 1024, UNCHANGED},
+  {N, "no argument",                                  "max-age-ms, max-age-ms=",      50, BOTH, LOWEST, 1024, UNCHANGED},
+  {N, "a longer name",                                "max-age-msx=500",              50, BOTH, LOWEST, 1024, UNCHANGED},
+  {N, "a prefixed name",                              "x-max-age-ms=500",             50, BOTH, LOWEST, 1024, UNCHANGED},
+  {N, "a request companion",                          "min-fresh-ms=500, max-stale-ms=500", 50, BOTH, LOWEST, 1024, UNCHANGED},
+  {N, "a space before the equals sign",               "max-age-ms =500",              50, BOTH, LOWEST, 1024, UNCHANGED},
+  {N, "percentage zero",                              "max-age=0, max-age-ms=500",    0,  BOTH, LOWEST, 1024, UNCHANGED},
+  {N, "the draw that leaves every value",             "max-age=0, max-age-ms=500",    10, DOWN, HIGHEST, 1024, UNCHANGED},
+  {N, "an empty line",                                "",                             50, BOTH, LOWEST, 1024, UNCHANGED},
+  {C, "a name inside a quoted string",                "ext=\"a, max-age-ms=500\"",    50, BOTH, LOWEST, 1024, UNCHANGED},
+  {C, "an escaped quote does not end the string",     "ext=\"a\\\", max-age-ms=500\"", 50, BOTH, LOWEST, 1024, UNCHANGED},
+  {C, "a whole directive inside a quoted string",     "ext=\"a, max-age-ms=500, b\"", 50, BOTH, LOWEST, 1024, UNCHANGED},
+  {C, "a companion after a quoted string",
+   "ext=\"a, b\", max-age-ms=500", 10, DOWN, LOWEST, 1024, "ext=\"a, b\", max-age-ms=450"},
+  {C, "an upper-case name keeps its bytes",           "MAX-AGE-MS=500",               10, DOWN, LOWEST, 1024, "MAX-AGE-MS=450"},
+  {C, "the result gains a digit",                     "max-age-ms=99",                50, BOTH, HIGHEST, 1024, "max-age-ms=148"},
+  {C, "the result loses a digit",                     "max-age-ms=100,public",        50, DOWN, LOWEST, 1024, "max-age-ms=50,public"},
+  {C, "spacing and other directives are kept",
+   "public ,max-age=0 ,\tmax-age-ms=500 ,immutable", 10, DOWN, LOWEST, 1024, "public ,max-age=0 ,\tmax-age-ms=450 ,immutable"},
+  {C, "a repeated companion has each occurrence moved",
+   "max-age-ms=500, max-age-ms=300", 10, DOWN, LOWEST, 1024, "max-age-ms=450, max-age-ms=270"},
+  {C, "a malformed companion beside a good one",
+   "max-age-ms=abc, s-maxage-ms=200", 10, DOWN, LOWEST, 1024, "max-age-ms=abc, s-maxage-ms=180"},
+  {C, "leading zeros are not kept",                   "max-age-ms=0500",              10, DOWN, LOWEST, 1024, "max-age-ms=450"},
+  {B, "the result exactly fills the buffer",          "max-age-ms=500",               10, DOWN, LOWEST, 14,   "max-age-ms=450"},
+  {B, "the result is one byte too long",              "max-age-ms=99",                50, BOTH, HIGHEST, 13,  UNCHANGED},
+  {B, "the unchanged tail does not fit",              "max-age-ms=500, public",       10, DOWN, LOWEST, 20,   UNCHANGED},
+  {B, "no room at all",                               "max-age-ms=500",               10, DOWN, LOWEST, 0,    UNCHANGED},
+};
+// clang-format on
+} // namespace
+
+TEST_CASE("fine: jitter", "[fine][jitter]")
+{
+  auto row = GENERATE(from_range(jitter_rows));
+
+  CAPTURE(row.description);
+  CHECK(jitter(row.value, 0, row.percent, row.both, row.draw) == row.expected);
+}
+
+TEST_CASE("fine: jitter table has every kind", "[fine][jitter]")
+{
+  require_every_kind(jitter_rows);
+}
+
+TEST_CASE("fine: jitter stays in its range for every draw", "[fine][jitter]")
+{
+  // Draws spread over the 32 bits, the ends included.
+  for (uint64_t draw = 0; draw <= HIGHEST; draw += 0x00FFFFFF) {
+    int64_t down = jitter(500, 0, 10, DOWN, static_cast<uint32_t>(draw));
+    int64_t both = jitter(500, 0, 10, BOTH, static_cast<uint32_t>(draw));
+
+    CAPTURE(draw);
+    CHECK((down >= 450 && down <= 500));
+    CHECK((both >= 450 && both <= 550));
+  }
+}
+
+TEST_CASE("fine: jitter_line", "[fine][jitter]")
+{
+  auto row = GENERATE(from_range(jitter_line_rows));
+
+  CAPTURE(row.description);
+
+  std::string out(row.capacity + 1, '#'); // one guard byte past the capacity
+  size_t      len     = 0;
+  bool        changed = jitter_line(row.input, 0, row.percent, row.both, row.draw, out.data(), row.capacity, len);
+
+  CHECK(changed == !row.expected.empty());
+  if (changed) {
+    CHECK(std::string_view(out.data(), len) == row.expected);
+  }
+  CHECK(out[row.capacity] == '#');
+}
+
+TEST_CASE("fine: jitter_line table has every kind", "[fine][jitter]")
+{
+  require_every_kind(jitter_line_rows);
+}
+
+// The age a response is sent with: only what is left of a lifetime can be taken away.
+
+struct JitterAgeRow {
+  Kind        kind;
+  const char *description;
+  int64_t     value;
+  int64_t     age;
+  int         percent;
+  bool        both;
+  uint32_t    draw;
+  int64_t     expected;
+};
+
+// clang-format off
+const std::vector<JitterAgeRow> jitter_age_rows = {
+  {P, "age zero lowers by a share of the whole",              2000, 0,    10, DOWN, LOWEST,  1800},
+  {P, "half way through lowers by a share of the rest",       2000, 1000, 10, DOWN, LOWEST,  1900},
+  {P, "both ways lowers by a share of the rest",              2000, 1000, 10, BOTH, LOWEST,  1900},
+  {P, "both ways raises by a share of the whole",             2000, 1000, 10, BOTH, HIGHEST, 2200},
+  {N, "age equal to the lifetime, lowering",                  2000, 2000, 10, DOWN, LOWEST,  2000},
+  {N, "age equal to the lifetime is not raised either",       2000, 2000, 10, BOTH, HIGHEST, 2000},
+  {N, "age above the lifetime, lowering",                     2000, 5000, 10, DOWN, LOWEST,  2000},
+  {N, "age above the lifetime is not raised either",          2000, 5000, 10, BOTH, HIGHEST, 2000},
+  {B, "one millisecond left cannot be lowered",               2000, 1999, 10, DOWN, LOWEST,  2000},
+  {B, "one millisecond left, both ways, lowest draw",         2000, 1999, 10, BOTH, LOWEST,  2000},
+  {B, "one millisecond left, both ways, is still raised",     2000, 1999, 10, BOTH, HIGHEST, 2200},
+  {B, "the rest just large enough to lose one millisecond",   2000, 1990, 10, DOWN, LOWEST,  1999},
+  {B, "the rest one millisecond too small",                   2000, 1991, 10, DOWN, LOWEST,  2000},
+  {C, "a negative age counts as none",                        2000, -5,   10, DOWN, LOWEST,  1800},
+  {C, "largest value, one millisecond left, lowering",        MAX_DELTA_MS, MAX_DELTA_MS - 1, 50, DOWN, LOWEST,  MAX_DELTA_MS},
+  {C, "largest value, one millisecond left, raised and held", MAX_DELTA_MS, MAX_DELTA_MS - 1, 50, BOTH, HIGHEST, MAX_DELTA_MS},
+};
+// clang-format on
+
+TEST_CASE("fine: jitter with an age", "[fine][jitter]")
+{
+  auto row = GENERATE(from_range(jitter_age_rows));
+
+  CAPTURE(row.description);
+  CHECK(jitter(row.value, row.age, row.percent, row.both, row.draw) == row.expected);
+}
+
+TEST_CASE("fine: jitter age table has every kind", "[fine][jitter]")
+{
+  require_every_kind(jitter_age_rows);
+}
+
+TEST_CASE("fine: a jittered lifetime is never at or below its age", "[fine][jitter]")
+{
+  for (int64_t age : {0, 1, 500, 1000, 1900, 1990, 1999}) {
+    for (uint64_t draw = 0; draw <= HIGHEST; draw += 0x00FFFFFF) {
+      int64_t down = jitter(2000, age, 10, DOWN, static_cast<uint32_t>(draw));
+      int64_t both = jitter(2000, age, 10, BOTH, static_cast<uint32_t>(draw));
+
+      CAPTURE(age, draw);
+      CHECK((down > age && down >= 2000 - (2000 - age) / 10 && down <= 2000));
+      CHECK((both > age && both >= 2000 - (2000 - age) / 10 && both <= 2200));
+    }
+  }
+}
+
+struct JitterAgeLineRow {
+  Kind             kind;
+  const char      *description;
+  std::string_view input;
+  int64_t          age;
+  std::string_view expected; ///< Empty when the line is to be left as it is.
+};
+
+// clang-format off
+const std::vector<JitterAgeLineRow> jitter_age_line_rows = {
+  {P, "each lifetime loses a share of what it has left",
+   "max-age-ms=2000, s-maxage-ms=4000", 1000, "max-age-ms=1900, s-maxage-ms=3700"},
+  {N, "the age is past the only lifetime",                 "max-age=0, max-age-ms=500",  1000, UNCHANGED},
+  {B, "the age is exactly the lifetime",                   "max-age=1, max-age-ms=1000", 1000, UNCHANGED},
+  {C, "a stale window is not reduced by the age",
+   "max-age=0, max-age-ms=2000, stale-while-revalidate-ms=2000", 1000,
+   "max-age=0, max-age-ms=1900, stale-while-revalidate-ms=1800"},
+  {C, "past one lifetime and inside the other",
+   "max-age-ms=500, s-maxage-ms=2000", 1000, "max-age-ms=500, s-maxage-ms=1900"},
+  {C, "a stale response keeps its lifetime and its window still moves",
+   "max-age-ms=500, stale-if-error-ms=1000", 700, "max-age-ms=500, stale-if-error-ms=900"},
+};
+// clang-format on
+
+TEST_CASE("fine: jitter_line with an age", "[fine][jitter]")
+{
+  auto row = GENERATE(from_range(jitter_age_line_rows));
+
+  CAPTURE(row.description);
+
+  char   out[256];
+  size_t len     = 0;
+  bool   changed = jitter_line(row.input, row.age, 10, DOWN, LOWEST, out, sizeof(out), len);
+
+  CHECK(changed == !row.expected.empty());
+  if (changed) {
+    CHECK(std::string_view(out, len) == row.expected);
+  }
+}
+
+TEST_CASE("fine: jitter_line age table has every kind", "[fine][jitter]")
+{
+  require_every_kind(jitter_age_line_rows);
 }

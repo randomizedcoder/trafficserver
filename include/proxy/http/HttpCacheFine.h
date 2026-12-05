@@ -61,9 +61,10 @@ enum class Status : uint8_t {
   FALLBACK_AGE,       ///< Age and Age-Ms were missing, invalid or inconsistent, or an origin sent either.
   FALLBACK_RANGE,     ///< The received age is too large to give a deadline.
   CLOCK,              ///< A stored entry was refused: its elapsed time cannot be accounted for.
+  KEPT,               ///< A 304 from a cache came without a usable age, so the stored response kept the age it had.
 };
 
-inline constexpr size_t STATUS_COUNT = 8;
+inline constexpr size_t STATUS_COUNT = 9;
 
 std::string_view status_name(Status status);
 
@@ -247,6 +248,19 @@ struct Times {
   int64_t age_value = 0; ///< Fine age_value received with the response.
 };
 
+/** The age_value to take for a 304 that arrived without a fine age_value of its own.
+ *
+ * A cache that answers 304 from a stored response is expected to say how old that response is. One that does not
+ * would make the validated response look newly generated, to be reused for a whole lifetime more. The age the stored
+ * response already had is an upper bound that needs no trust in the sender.
+ *
+ * @param previous Times of the stored response that was validated; null when it has no fine age.
+ * @param request_sent When the validation request was sent, on the clock of @a previous.
+ * @return The age of the stored response at @a request_sent, or nothing when @a mode expects no age from upstream or
+ *   there is no fine age to keep.
+ */
+std::optional<int64_t> kept_age(Mode mode, const Times *previous, int64_t request_sent);
+
 /// Fine time state of one transaction.
 struct TxnState {
   /// Times of the response in hand: one read from the cache, or one just received. Absent when it has no fine age.
@@ -262,6 +276,7 @@ struct TxnState {
   uint32_t store_clock       = 0; ///< Wall minus monotonic clock to keep with them.
   Status   status            = Status::NONE;
   bool     clock_fault       = false; ///< The cached entry's elapsed time is unknown: it is not served, fresh or stale.
+  bool     age_kept          = false; ///< @c received_age is the stored response's own age, not one that upstream sent.
 
   /// Forget the times of the response in hand, when another one arrives from upstream.
   void
@@ -269,6 +284,7 @@ struct TxnState {
   {
     times.reset();
     received_age.reset();
+    age_kept    = false;
     store_times = 0;
     store_clock = 0;
   }
@@ -294,5 +310,28 @@ struct LogLimiter {
  * @return The number of diagnostics suppressed since the last one that was due, or nothing when this one is suppressed.
  */
 std::optional<uint32_t> log_due(LogLimiter &limiter, Status reason, int64_t now_ms);
+
+inline constexpr int MAX_JITTER_PERCENT = 50;
+
+/** Move a millisecond value by a random amount within @a percent of it.
+ *
+ * Integer arithmetic and one multiplication: the draw is scaled, not reduced, so its low bits do not need to be good.
+ *
+ * @param age The age the response is sent with, in milliseconds. The value is lowered by a share of what is left after it,
+ *   so that it never arrives already stale; at or past @a v nothing moves. Zero for a stale window.
+ * @param both Whether the value may rise as well as fall. It rises by a share of the whole value.
+ * @param draw 32 uniformly distributed bits.
+ * @return A value from 0 to @c MAX_DELTA_MS; @a v itself when it is outside that range or the range of movement is empty.
+ */
+int64_t jitter(int64_t v, int64_t age, int percent, bool both, uint32_t draw);
+
+/** Copy a Cache-Control field line to @a out with the argument of each response companion moved by @c jitter.
+ *
+ * Every other byte is copied as it is. One @a draw moves every companion. @a age applies to the lifetimes and not to the
+ * stale windows.
+ *
+ * @return Whether @a out holds a line that differs from @a in. False also when the result does not fit in @a cap.
+ */
+bool jitter_line(std::string_view in, int64_t age, int percent, bool both, uint32_t draw, char *out, size_t cap, size_t &len);
 
 } // namespace HttpCacheFine

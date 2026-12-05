@@ -72,6 +72,20 @@ bool refuse_stale(const HttpTransact::State *s);
  */
 void set_age_fields(HttpTransact::State *s, HTTPHdr *outgoing, bool insert_age);
 
+/** Put the age of @a stored on a 304 generated from it.
+ *
+ * The recipient replaces what it holds with the fields of the 304. Without an age it would take the response for
+ * newly generated and reuse it for a whole lifetime more.
+ */
+void set_not_modified_age(HttpTransact::State *s, HTTPHdr *stored, HTTPHdr *outgoing);
+
+/** Vary the millisecond lifetimes in the Cache-Control of a response about to be sent to the client.
+ *
+ * Recipients given the same lifetime at the same moment all revalidate together; a different value for each spreads
+ * them out. @a outgoing has to be the client's own copy: what is stored keeps the lifetime that was received.
+ */
+void jitter_cache_control(HttpTransact::State *s, HTTPHdr *outgoing);
+
 /// Age, lifetime and stale windows of the cached object. False when it has no fine age or no companion applies.
 bool cached_info(HttpTransact::State *s, TSCacheFineInfo *info);
 

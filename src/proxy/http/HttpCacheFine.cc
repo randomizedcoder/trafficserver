@@ -23,6 +23,10 @@
 
 #include "proxy/http/HttpCacheFine.h"
 
+#include <algorithm>
+#include <cinttypes>
+#include <cstdio>
+#include <cstring>
 #include <limits>
 #include <vector>
 
@@ -370,6 +374,8 @@ status_name(Status status)
     return "fallback:range";
   case Status::CLOCK:
     return "clock";
+  case Status::KEPT:
+    return "kept";
   case Status::NONE:
     break;
   }
@@ -522,6 +528,15 @@ received_age(Mode mode, std::span<const std::string_view> age, std::span<const s
     break;
   }
   return std::nullopt;
+}
+
+std::optional<int64_t>
+kept_age(Mode mode, const Times *previous, int64_t request_sent)
+{
+  if (mode != Mode::TRUSTED || previous == nullptr) {
+    return std::nullopt;
+  }
+  return current_age_ms(previous->age_value, previous->request, previous->response, request_sent, 1);
 }
 
 std::optional<int64_t>
@@ -700,6 +715,104 @@ log_due(LogLimiter &limiter, Status reason, int64_t now_ms)
   limiter.second[index]  = second;
   limiter.skipped[index] = 0;
   return skipped;
+}
+
+int64_t
+jitter(int64_t v, int64_t age, int percent, bool both, uint32_t draw)
+{
+  constexpr int64_t MAX_SPAN = std::numeric_limits<int32_t>::max();
+
+  if (v <= 0 || v > MAX_DELTA_MS || percent <= 0 || age >= v) {
+    return v;
+  }
+  percent = std::min(percent, MAX_JITTER_PERCENT);
+
+  // Only what the recipient has left can be taken away: a lifetime lowered below the age it is sent with arrives stale,
+  // and the recipient asks again at once. Each span has to fit 31 bits for the product below to fit 64.
+  int64_t lower = std::min((v - std::max<int64_t>(age, 0)) * percent / 100, MAX_SPAN);
+  int64_t raise = both ? std::min(v * percent / 100, MAX_SPAN) : 0;
+
+  if (lower + raise == 0) {
+    return v;
+  }
+
+  uint64_t width  = static_cast<uint64_t>(lower + raise) + 1;
+  int64_t  offset = static_cast<int64_t>((static_cast<uint64_t>(draw) * width) >> 32);
+
+  return std::min(v - lower + offset, MAX_DELTA_MS);
+}
+
+bool
+jitter_line(std::string_view in, int64_t age, int percent, bool both, uint32_t draw, char *out, size_t cap, size_t &len)
+{
+  static constexpr std::string_view LIFETIMES[] = {"max-age-ms", "s-maxage-ms"};
+  static constexpr std::string_view WINDOWS[]   = {"stale-while-revalidate-ms", "stale-if-error-ms"};
+
+  std::string_view rest    = in;
+  const char      *copied  = in.data(); // everything before this is already in out
+  size_t           used    = 0;
+  bool             changed = false;
+
+  auto append = [&](const char *data, size_t size) {
+    if (size > cap - used) {
+      return false;
+    }
+    memcpy(out + used, data, size);
+    used += size;
+    return true;
+  };
+
+  while (!rest.empty()) {
+    std::string_view member      = trim(next_member(rest));
+    size_t           name_length = 0;
+
+    while (name_length < member.size() && is_token_char(member[name_length])) {
+      ++name_length;
+    }
+    if (name_length + 1 >= member.size() || member[name_length] != '=') {
+      continue;
+    }
+
+    std::string_view name     = member.substr(0, name_length);
+    bool             lifetime = false;
+    bool             window   = false;
+
+    for (std::string_view companion : LIFETIMES) {
+      lifetime = lifetime || equal_nocase(name, companion);
+    }
+    for (std::string_view companion : WINDOWS) {
+      window = window || equal_nocase(name, companion);
+    }
+
+    std::string_view argument = member.substr(name_length + 1);
+    auto             value    = lifetime || window ? parse_delta_ms(argument) : std::nullopt;
+
+    if (!value) {
+      continue;
+    }
+
+    // A stale window starts where the lifetime ends, so the age takes nothing from it.
+    int64_t varied = jitter(*value, lifetime ? age : 0, percent, both, draw);
+
+    if (varied == *value) {
+      continue;
+    }
+
+    char digits[24];
+    int  count = snprintf(digits, sizeof(digits), "%" PRId64, varied);
+
+    if (!append(copied, argument.data() - copied) || !append(digits, count)) {
+      return false;
+    }
+    copied  = argument.data() + argument.size();
+    changed = true;
+  }
+
+  if (!changed || !append(copied, in.data() + in.size() - copied)) {
+    return false;
+  }
+  len = used;
+  return true;
 }
 
 } // namespace HttpCacheFine
