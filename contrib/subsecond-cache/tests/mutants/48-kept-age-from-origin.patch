@@ -1,0 +1,13 @@
+The age of the stored response is kept across a 304 whatever the upstream is configured to be.
+
+--- a/src/proxy/http/HttpCacheFine.cc
++++ b/src/proxy/http/HttpCacheFine.cc
+@@ -533,7 +533,7 @@
+ std::optional<int64_t>
+ kept_age(Mode mode, const Times *previous, int64_t request_sent)
+ {
+-  if (mode != Mode::TRUSTED || previous == nullptr) {
++  if (previous == nullptr) {
+     return std::nullopt;
+   }
+   return current_age_ms(previous->age_value, previous->request, previous->response, request_sent, 1);

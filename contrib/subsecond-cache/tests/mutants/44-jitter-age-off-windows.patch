@@ -1,0 +1,13 @@
+The age is taken off the stale windows as well as the lifetimes.
+
+--- a/src/proxy/http/HttpCacheFine.cc
++++ b/src/proxy/http/HttpCacheFine.cc
+@@ -792,7 +792,7 @@
+     }
+
+     // A stale window starts where the lifetime ends, so the age takes nothing from it.
+-    int64_t varied = jitter(*value, lifetime ? age : 0, percent, both, draw);
++    int64_t varied = jitter(*value, age, percent, both, draw);
+
+     if (varied == *value) {
+       continue;

@@ -1,0 +1,13 @@
+Lowering only, a lifetime sent can be above the one received.
+
+--- a/src/proxy/http/HttpCacheFine.cc
++++ b/src/proxy/http/HttpCacheFine.cc
+@@ -730,7 +730,7 @@
+   // Only what the recipient has left can be taken away: a lifetime lowered below the age it is sent with arrives stale,
+   // and the recipient asks again at once. Each span has to fit 31 bits for the product below to fit 64.
+   int64_t lower = std::min((v - std::max<int64_t>(age, 0)) * percent / 100, MAX_SPAN);
+-  int64_t raise = both ? std::min(v * percent / 100, MAX_SPAN) : 0;
++  int64_t raise = (both || true) ? std::min(v * percent / 100, MAX_SPAN) : 0;
+
+   if (lower + raise == 0) {
+     return v;

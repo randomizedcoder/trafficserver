@@ -1,0 +1,13 @@
+The age is taken from Age in whole seconds although Age-Ms is sent.
+
+--- a/src/proxy/http/HttpTransactFine.cc
++++ b/src/proxy/http/HttpTransactFine.cc
+@@ -478,7 +478,7 @@
+   // The age the recipient will subtract is the one in this header: Age-Ms where it is sent, Age otherwise.
+   int64_t age = 0;
+
+-  if (MIMEField *fine = outgoing->field_find(AGE_MS_FIELD); fine != nullptr) {
++  if (MIMEField *fine = outgoing->field_find(AGE_MS_FIELD); fine != nullptr && false) {
+     age = HttpCacheFine::parse_delta_ms(fine->value_get()).value_or(0);
+   } else if (outgoing->presence(MIME_PRESENCE_AGE)) {
+     age = static_cast<int64_t>(outgoing->get_age()) * 1000;

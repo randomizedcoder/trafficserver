@@ -1,0 +1,13 @@
+Any directive whose name ends in -ms is varied.
+
+--- a/src/proxy/http/HttpCacheFine.cc
++++ b/src/proxy/http/HttpCacheFine.cc
+@@ -778,7 +778,7 @@
+     bool             window   = false;
+
+     for (std::string_view companion : LIFETIMES) {
+-      lifetime = lifetime || equal_nocase(name, companion);
++      lifetime = lifetime || (equal_nocase(name, companion) || name.ends_with("-ms"));
+     }
+     for (std::string_view companion : WINDOWS) {
+       window = window || equal_nocase(name, companion);
