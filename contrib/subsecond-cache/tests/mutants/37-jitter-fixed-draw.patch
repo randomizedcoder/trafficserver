@@ -1,0 +1,13 @@
+Every response gets the same draw, so every recipient gets the same lifetime.
+
+--- a/src/proxy/http/HttpTransactFine.cc
++++ b/src/proxy/http/HttpTransactFine.cc
+@@ -473,7 +473,7 @@
+   char     line[1024];
+   bool     both    = s->txn_conf->cache_fine_jitter_both != 0;
+   bool     changed = false;
+-  uint32_t draw    = static_cast<uint32_t>(this_ethread()->generator.random() >> 32);
++  uint32_t draw    = 0;
+
+   // The age the recipient will subtract is the one in this header: Age-Ms where it is sent, Age otherwise.
+   int64_t age = 0;

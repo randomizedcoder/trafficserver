@@ -402,6 +402,8 @@ class Expect:
     cfs: Optional[str] = None
     origin: Union[None, int, Range] = None  # origin requests for the row so far
     conditional: Optional[bool] = None  # whether the last origin request was a validation
+    cc: Optional[dict[str, Field]] = None  # arguments of Cache-Control directives, by name
+    cc_is: Optional[str] = None  # the whole Cache-Control field
 
 
 @dataclasses.dataclass
@@ -426,6 +428,16 @@ def in_range(value: int, wanted: Union[int, Range]) -> bool:
     if isinstance(wanted, tuple):
         return wanted[0] <= value <= wanted[1]
     return value == wanted
+
+
+def cache_control(fields: dict[str, list[str]]) -> dict[str, str]:
+    """Directive arguments by lower-case name. For fields without quoted strings, which is all the origin here sends."""
+    arguments = {}
+    for member in ','.join(fields.get('cache-control', [])).split(','):
+        name, _, argument = member.strip().partition('=')
+        if name:
+            arguments[name.lower()] = argument
+    return arguments
 
 
 def check_field(name: str, got: Optional[str], wanted: Field, failures: list[str], where: str) -> None:
@@ -492,6 +504,12 @@ class Runner:
             if values is not None and len(values) > 1:
                 failures.append(f'{where}: {name} sent {len(values)} times')
             check_field(name, values[0] if values else None, wanted, failures, where)
+        if expect.cc is not None:
+            arguments = cache_control(fields)
+            for name, wanted in expect.cc.items():
+                check_field(name, arguments.get(name), wanted, failures, where)
+        if expect.cc_is is not None and ', '.join(fields.get('cache-control', [])) != expect.cc_is:
+            failures.append(f"{where}: Cache-Control is {fields.get('cache-control')!r}, expected {expect.cc_is!r}")
         if expect.origin is not None and not in_range(self.origin.count(key), expect.origin):
             failures.append(f'{where}: origin saw {self.origin.count(key)} requests, expected {expect.origin}')
         if expect.conditional is not None:
@@ -561,6 +579,11 @@ def max_attempts(row: Row) -> int:
 
 FINE = 'max-age=0, max-age-ms=400'
 FRESH_MS = (0, 399)
+SLOW = 'max-age=0, max-age-ms=5000'  # long enough for a stored response to be a second old and still fresh
+SECOND = 'max-age=0, max-age-ms=1000'
+SECOND_BASE = 'max-age=60, max-age-ms=1000'
+MATCH = (('If-None-Match', '"v1"'),)
+AGED_200 = (('Age', '0'), ('Age-Ms', '200'))  # what an upstream cache sends with a response 200 ms old
 
 
 def served(n: Union[int, Range], **fields: object) -> Expect:
@@ -855,6 +878,104 @@ GROUPS: dict[str, list[Row]] = {
         ),
         Row(
             P,
+            'a 304 answered from a stored response a second old says so in Age and Age-Ms',
+            origin=[Reply(cc=SLOW)],
+            steps=[Get('age'), Wait(1100), Get('age', headers=MATCH)],
+            expected=[served(1, cfs='used'), Expect(status=304, age='1', age_ms=(1100, 1900), origin=1)],
+        ),
+        Row(
+            N,
+            'where Age-Ms is withheld a 304 from a stored response still carries Age',
+            origin=[Reply(cc=SLOW)],
+            steps=[Get('fine'), Wait(1100), Get('fine', headers=MATCH)],
+            expected=[served(1), Expect(status=304, age='1', age_ms=ABSENT, origin=1)],
+        ),
+        Row(
+            N,
+            'with fine time off a 304 from a stored response is sent as before, without an age',
+            origin=[Reply(cc='max-age=60')],
+            steps=[Get('default'), Wait(1100), Get('default', headers=MATCH)],
+            expected=[served(1), Expect(status=304, age=ABSENT, age_ms=ABSENT, origin=1)],
+        ),
+        Row(
+            B,
+            'a 304 from a stored response just received carries an age below one second',
+            origin=[Reply(cc=SLOW)],
+            steps=[Get('age'), Get('age', headers=MATCH)],
+            expected=[served(1), Expect(status=304, age='0', age_ms=(0, 500), origin=1)],
+        ),
+        Row(
+            P,
+            'a 304 from an upstream cache with a consistent pair gives the entry that age',
+            origin=[Reply(cc=SECOND, headers=AGED_200), Reply(cc=SECOND, status=304, headers=(('Age', '0'), ('Age-Ms', '100')))],
+            steps=[Get('trusted'), Wait(900), Get('trusted'), Get('trusted')],
+            expected=[
+                served(1, age_ms=(200, 700), cfs='used'),
+                served(1, age='0', age_ms=(100, 600), cfs='used', origin=2, conditional=True),
+                served(1, age_ms=(100, 700), origin=2),
+            ],
+        ),
+        Row(
+            N,
+            'a 304 from an upstream cache with no age does not renew the entry: it keeps the age it had',
+            origin=[Reply(cc=SECOND, headers=AGED_200), Reply(cc=SECOND, status=304)],
+            steps=[Get('trusted'), Wait(900), Get('trusted'), Get('trusted')],
+            expected=[
+                served(1, age_ms=(200, 700), cfs='used'),
+                served(1, age='1', age_ms=(1100, 1900), cfs='kept', origin=2, conditional=True),
+                served(1, age='1', age_ms=(1100, 1999), cfs='kept', origin=3, conditional=True),
+            ],
+        ),
+        Row(
+            N,
+            'a 304 from an upstream cache with Age alone keeps the age the entry had',
+            origin=[Reply(cc=SECOND, headers=AGED_200), Reply(cc=SECOND, status=304, headers=(('Age', '0'),))],
+            steps=[Get('trusted'), Wait(900), Get('trusted')],
+            expected=[
+                served(1, age_ms=(200, 700), cfs='used'),
+                served(1, age='1', age_ms=(1100, 1900), cfs='kept', origin=2, conditional=True),
+            ],
+        ),
+        Row(
+            C,
+            'a 304 with no age for an entry whose base still allows reuse: the kept age governs, not the base',
+            origin=[Reply(cc=SECOND_BASE, headers=AGED_200), Reply(cc=SECOND_BASE, status=304)],
+            steps=[Get('trusted'), Wait(900), Get('trusted'), Wait(300), Get('trusted')],
+            expected=[
+                served(1, cfs='used'),
+                served(1, age='1', age_ms=(1100, 1900), cfs='kept', origin=2, conditional=True),
+                served(1, age='1', age_ms=(1400, 1999), origin=3, conditional=True),
+            ],
+        ),
+        Row(
+            C,
+            'an edge that validates early against a shield takes the shield\'s age: the origin is asked once a lifetime',
+            origin=[Reply(cc='max-age=2, max-age-ms=2000')],
+            steps=[
+                Get('chain-jitter', server='edge'),
+                Wait(1000),
+                Get('chain-jitter', server='edge'),
+                Wait(700),
+                Get('chain-jitter', server='edge'),
+                Wait(700),
+                Get('chain-jitter', server='edge'),
+                Wait(1000),
+                Get('chain-jitter', server='edge'),
+                Wait(1100),
+                Get('chain-jitter', server='edge'),
+            ],
+            expected=[
+                served(1, origin=1),
+                served(1, age='1', age_ms=(1000, 1699), origin=1),
+                served(1, age='1', age_ms=(1700, 1999), origin=1),
+                # The origin keeps its validator, so the body stays the first one; its request count shows the fetches.
+                Expect(age='0', age_ms=(0, 999), origin=2),
+                Expect(age='1', age_ms=(1000, 1999), origin=2),
+                Expect(origin=3),
+            ],
+        ),
+        Row(
+            P,
             'a 200 on validation replaces the entry and its age',
             origin=[Reply(cc=FINE), Reply(cc=FINE, etag='"v2"')],
             steps=[Get('age'), Wait(600), Get('age'), Wait(100), Get('age')],
@@ -1069,12 +1190,120 @@ GROUPS: dict[str, list[Row]] = {
             expected=[served(1), served(1, origin=1), served(2, origin=2)],
         ),
     ],
+    'jitter': [
+        Row(
+            P,
+            'a forwarded response and a cache hit both carry a lowered lifetime, the base and the ages as they were',
+            origin=[Reply(cc=FINE)],
+            steps=[Get('jitter'), Get('jitter')],
+            expected=[
+                served(1, cc={'max-age': '0', 'max-age-ms': (360, 400)}, origin=1),
+                served(1, cc={'max-age': '0', 'max-age-ms': (360, 400)}, age='0', age_ms=FRESH_MS, origin=1),
+            ],
+            timing=False,
+        ),
+        Row(
+            P,
+            'a stale window is lowered with the lifetime and its base is not',
+            origin=[Reply(cc='max-age=0, max-age-ms=400, stale-while-revalidate=0, stale-while-revalidate-ms=1000')],
+            steps=[Get('jitter')],
+            expected=[
+                served(
+                    1,
+                    cc={
+                        'max-age': '0',
+                        'max-age-ms': (360, 400),
+                        'stale-while-revalidate': '0',
+                        'stale-while-revalidate-ms': (900, 1000),
+                    },
+                )
+            ],
+            timing=False,
+        ),
+        Row(
+            P,
+            'the cache keeps the lifetime it received: fresh past the lowest value it sends, stale after its own',
+            origin=[Reply(cc=FINE)],
+            steps=[Get('jitter-half'), Wait(300), Get('jitter-half'), Wait(300), Get('jitter-half')],
+            expected=[
+                served(1, cc={'max-age-ms': (200, 400)}),
+                served(1, cc={'max-age-ms': (200, 400)}, origin=1),
+                served(2, origin=2),
+            ],
+        ),
+        Row(
+            P,
+            'a 304 to a conditional client carries a lowered lifetime',
+            origin=[Reply(cc=FINE)],
+            steps=[Get('jitter'), Get('jitter', headers=(('If-None-Match', '"v1"'),))],
+            expected=[served(1), Expect(status=304, cc={'max-age': '0', 'max-age-ms': (360, 400)}, origin=1)],
+            timing=False,
+        ),
+        Row(
+            N,
+            "with the setting at 0 the field is the origin's",
+            origin=[Reply(cc=FINE)],
+            steps=[Get('fine'), Get('fine')],
+            expected=[served(1, cc_is=FINE), served(1, cc_is=FINE, origin=1)],
+            timing=False,
+        ),
+        Row(
+            N,
+            'a response without a companion is sent as received',
+            origin=[Reply(cc='public, max-age=60')],
+            steps=[Get('jitter'), Get('jitter')],
+            expected=[served(1, cc_is='public, max-age=60'), served(1, cc_is='public, max-age=60', origin=1)],
+            timing=False,
+        ),
+        Row(
+            N,
+            'a malformed companion is sent as received',
+            origin=[Reply(cc='max-age=60, max-age-ms=0.4')],
+            steps=[Get('jitter')],
+            expected=[served(1, cc_is='max-age=60, max-age-ms=0.4')],
+            timing=False,
+        ),
+        Row(
+            B,
+            'the largest percentage, without fine time: a forwarded response is lowered by up to half',
+            origin=[Reply(cc=FINE)],
+            steps=[Get('jitter-plain')],
+            expected=[served(1, cc={'max-age': '0', 'max-age-ms': (200, 400)}, age_ms=ABSENT)],
+            timing=False,
+        ),
+        Row(
+            B,
+            'both ways stays inside the percentage on either side',
+            origin=[Reply(cc=FINE)],
+            steps=[Get('jitter-both'), Get('jitter-both')],
+            expected=[served(1, cc={'max-age-ms': (360, 440)}), served(1, cc={'max-age-ms': (360, 440)}, origin=1)],
+            timing=False,
+        ),
+        Row(
+            C,
+            "the stored response is not changed: served again with the setting at 0 it is the origin's",
+            origin=[Reply(cc=FINE)],
+            steps=[Get('jitter'), Get('jitter'), Get('jitter-off')],
+            expected=[served(1), served(1, origin=1), served(1, cc_is=FINE, origin=1)],
+            timing=False,
+        ),
+        Row(
+            C,
+            'a companion on a second field line is lowered and the first line is not touched',
+            origin=[Reply(cc='max-age=0', headers=(('Cache-Control', 'max-age-ms=400'),))],
+            steps=[Get('jitter-plain')],
+            expected=[served(1, cc={'max-age': '0', 'max-age-ms': (200, 400)})],
+            timing=False,
+        ),
+    ],
 }
 
 FINE_TIME = 'proxy.config.http.cache.fine_time'
 AGE_HEADER = 'proxy.config.http.cache.fine_age_header'
 FINE_REQUEST = 'proxy.config.http.cache.fine_request'
 IGNORE_MAX_AGE = 'proxy.config.http.cache.ignore_client_cc_max_age'
+JITTER = 'proxy.config.http.cache.fine_jitter'
+JITTER_BOTH = 'proxy.config.http.cache.fine_jitter_both'
 
 
 def main_rules() -> list[Rule]:
@@ -1087,6 +1316,11 @@ def main_rules() -> list[Rule]:
         Rule('trusted', {FINE_TIME: 2, AGE_HEADER: 1}),
         Rule('req', {FINE_TIME: 1, AGE_HEADER: 1, FINE_REQUEST: 1, IGNORE_MAX_AGE: 0}),
         Rule('req-off', {FINE_TIME: 1, AGE_HEADER: 1, FINE_REQUEST: 0, IGNORE_MAX_AGE: 0}),
+        Rule('jitter', {FINE_TIME: 1, AGE_HEADER: 1, JITTER: 10}),
+        Rule('jitter-off', {FINE_TIME: 1, AGE_HEADER: 1, JITTER: 0}, to='jitter'),
+        Rule('jitter-both', {FINE_TIME: 1, AGE_HEADER: 1, JITTER: 10, JITTER_BOTH: 1}),
+        Rule('jitter-half', {FINE_TIME: 1, AGE_HEADER: 1, JITTER: 50}),
+        Rule('jitter-plain', {JITTER: 50}),
         Rule(
             'lock',
             {
@@ -1115,6 +1349,8 @@ def edge_rules(shield: int) -> list[Rule]:
         Rule('chain', {FINE_TIME: 2, AGE_HEADER: 1}, to='age', upstream=shield),
         Rule('chain-off', {}, to='age', upstream=shield),
         Rule('chain-origin', {FINE_TIME: 1, AGE_HEADER: 1}, to='age', upstream=shield),
+        # The shield lowers the lifetime it sends by up to half, so the edge validates while the shield's copy is fresh.
+        Rule('chain-jitter', {FINE_TIME: 2, AGE_HEADER: 1}, to='jitter-half', upstream=shield),
     ]
 
 
@@ -1232,13 +1468,13 @@ class Lifecycle:
             self.server.stop()
             self.server = None
 
-    def get(self) -> tuple[int, dict[str, list[str]], str, str]:
+    def get(self, headers: tuple[tuple[str, str], ...] = ()) -> tuple[int, dict[str, list[str]], str, str]:
         assert self.server is not None
         self.sequence += 1
         request_id = f's{self.sequence}'
         connection = http.client.HTTPConnection('127.0.0.1', self.server.port, timeout=30)
         try:
-            connection.request('GET', f'/age/{self.key}', headers={'X-Req': request_id})
+            connection.request('GET', f'/age/{self.key}', headers={'X-Req': request_id, **dict(headers)})
             response = connection.getresponse()
             body = response.read().decode()
             fields: dict[str, list[str]] = {}
@@ -1344,7 +1580,7 @@ def scenario_clock_fault_not_stale(life: Lifecycle) -> list[str]:
 
 
 COUNTER_PREFIX = 'proxy.process.http.cache.fine.'
-COUNTERS = ('used', 'fallback_policy', 'fallback_companion', 'fallback_age', 'fallback_range', 'clock')
+COUNTERS = ('used', 'fallback_policy', 'fallback_companion', 'fallback_age', 'fallback_range', 'clock', 'kept', 'jittered')
 
 
 def expect_counters(life: Lifecycle, failures: list[str], where: str, before: dict[str, int], expected: Optional[str]) -> None:
@@ -1470,7 +1706,208 @@ def scenario_coarse(row: CoarseRow, life: Lifecycle) -> list[str]:
     return failures
 
 
+@dataclasses.dataclass
+class JitterRow:
+    """Many requests for one stored response, for what a single response cannot show."""
+
+    kind: str
+    description: str
+    percent: int
+    both: bool
+    conditional: bool  # whether the client validates, so that every answer is a 304
+    expected: Range  # every lifetime sent is within this
+    spread: Optional[Range]  # some lifetime is below the first and some above the second; None: all are the origin's
+
+
+JITTER_LIFETIME = 60000
+JITTER_REQUESTS = 40
+JITTER_POLICY = f'max-age=0, max-age-ms={JITTER_LIFETIME}'
+
+JITTER_ROWS = [
+    JitterRow(
+        P, "cache hits at 10% get different lifetimes, none above the origin's", 10, False, False, (54000, 60000), (56000, 58000)
+    ),
+    JitterRow(P, "304s at 10% get different lifetimes, none above the origin's", 10, False, True, (54000, 60000), (56000, 58000)),
+    JitterRow(P, "both ways at 10% gives lifetimes on each side of the origin's", 10, True, False, (54000, 66000), (58000, 62000)),
+    JitterRow(N, "at 0 every cache hit has the origin's lifetime and nothing is counted", 0, False, False, (60000, 60000), None),
+    JitterRow(B, 'at 50% lifetimes reach down past what 10% allows', 50, False, False, (30000, 60000), (45000, 50000)),
+    JitterRow(B, 'at 1% lifetimes stay within one part in a hundred', 1, False, False, (59400, 60000), (59700, 59800)),
+    JitterRow(C, 'both ways with the percentage at 0 changes nothing', 0, True, False, (60000, 60000), None),
+]
+
+
+def scenario_jitter(row: JitterRow, life: Lifecycle) -> list[str]:
+    failures: list[str] = []
+    life.origin.replies[life.key] = [Reply(cc=JITTER_POLICY)]
+    life.rule = Rule('age', {FINE_TIME: 1, AGE_HEADER: 1, JITTER: row.percent, JITTER_BOTH: int(row.both)})
+    life.start()
+    assert life.server is not None
+    life.get()
+    before = life.server.counters().get('jittered', 0)
+    headers = (('If-None-Match', '"v1"'),) if row.conditional else ()
+    lifetimes = []
+    for _ in range(JITTER_REQUESTS):
+        status, fields, _, _ = life.get(headers)
+        if status != (304 if row.conditional else 200):
+            failures.append(f'status {status}')
+        arguments = cache_control(fields)
+        if arguments.get('max-age') != '0' or not arguments.get('max-age-ms', '').isdigit():
+            failures.append(f"Cache-Control is {fields.get('cache-control')!r}")
+            continue
+        lifetimes.append(int(arguments['max-age-ms']))
+    if life.origin.count(life.key) != 1:
+        failures.append(f'origin saw {life.origin.count(life.key)} requests, expected 1')
+    if not lifetimes:
+        return failures
+    low, high = min(lifetimes), max(lifetimes)
+    if low < row.expected[0] or high > row.expected[1]:
+        failures.append(f'lifetimes from {low} to {high}, expected within {row.expected}')
+    if row.spread is not None and not (low < row.spread[0] and high > row.spread[1]):
+        failures.append(f'lifetimes from {low} to {high}, expected some below {row.spread[0]} and some above {row.spread[1]}')
+    # The draw that leaves a value alone is not counted, and it is rare.
+    wanted = (JITTER_REQUESTS - 2, JITTER_REQUESTS) if row.spread is not None else (0, 0)
+    deadline = time.monotonic() + 5
+    while True:
+        counted = life.server.counters().get('jittered', 0) - before
+        if in_range(counted, wanted) or time.monotonic() > deadline:
+            break
+        time.sleep(0.1)
+    if not in_range(counted, wanted):
+        failures.append(f'counter jittered rose by {counted}, expected {wanted}')
+    return failures
+
+
+@dataclasses.dataclass
+class JitterAgeRow:
+    """Responses sent with an age: only what is left of the lifetime can be taken away."""
+
+    kind: str
+    description: str
+    percent: int
+    both: bool
+    mode: int  # fine_time: 1 takes the origin's response as new, 2 takes the age it sends
+    age_header: bool  # whether Age-Ms is sent to the client
+    upstream_age_ms: Optional[int]  # the age the origin's response claims, as Age and Age-Ms
+    wait_ms: int  # between storing the response and asking for it
+    conditional: bool
+    expected: str  # 'narrowed': inside the range the age allows, and not all the same; 'raised': also some above the
+    # origin's; 'alive': inside the range; 'untouched': the origin's lifetime every time
+
+
+JITTER_AGE_LIFETIME = 2000
+JITTER_AGE_REQUESTS = 20
+JITTER_AGE_ROWS = [
+    JitterAgeRow(
+        P, 'hits part of the way through a lifetime lose a share of what is left', 50, False, 1, True, None, 700, False, 'narrowed'
+    ),
+    JitterAgeRow(
+        P,
+        'both ways: lowered by a share of the rest, raised by a share of the whole',
+        50,
+        True,
+        1,
+        True,
+        None,
+        700,
+        False,
+        'raised',
+    ),
+    JitterAgeRow(
+        N, 'a response already past its lifetime is sent with the lifetime it had', 50, True, 2, True, 2500, 0, False, 'untouched'
+    ),
+    JitterAgeRow(B, 'hits at the end of a lifetime are not stale on arrival', 50, False, 1, True, None, 1900, False, 'alive'),
+    JitterAgeRow(C, 'where Age-Ms is withheld the share follows Age', 50, False, 1, False, None, 1200, False, 'narrowed'),
+    JitterAgeRow(C, 'an age inherited from an upstream cache counts', 50, False, 2, True, 1000, 0, False, 'narrowed'),
+    JitterAgeRow(
+        C,
+        'a 304 carries the age of the stored response and loses a share of what is left',
+        50,
+        False,
+        1,
+        True,
+        None,
+        700,
+        True,
+        'narrowed',
+    ),
+]
+
+
+def scenario_jitter_age(row: JitterAgeRow, life: Lifecycle) -> list[str]:
+    failures: list[str] = []
+    lifetime = JITTER_AGE_LIFETIME
+    claimed: tuple[tuple[str, str], ...] = ()
+    if row.upstream_age_ms is not None:
+        claimed = (('Age', str(row.upstream_age_ms // 1000)), ('Age-Ms', str(row.upstream_age_ms)))
+    life.origin.replies[life.key] = [Reply(cc=f'max-age=0, max-age-ms={lifetime}', headers=claimed)]
+    life.rule = Rule('age', {FINE_TIME: row.mode, AGE_HEADER: int(row.age_header), JITTER: row.percent, JITTER_BOTH: int(row.both)})
+    life.start()
+    assert life.server is not None
+    life.get()
+    time.sleep(row.wait_ms / 1000)
+    headers = (('If-None-Match', '"v1"'),) if row.conditional else ()
+    carries_age_ms = row.age_header
+    lifetimes = []
+    ages = []
+    for _ in range(JITTER_AGE_REQUESTS):
+        status, fields, _, _ = life.get(headers)
+        if status != (304 if row.conditional else 200):
+            failures.append(f'status {status}')
+        if ('age-ms' in fields) != carries_age_ms:
+            failures.append(f"Age-Ms is {fields.get('age-ms')!r}")
+        sent = cache_control(fields).get('max-age-ms', '')
+        if not sent.isdigit():
+            failures.append(f"Cache-Control is {fields.get('cache-control')!r}")
+            continue
+        value = int(sent)
+        # The age the recipient will subtract: Age-Ms, or Age where that is all there is.
+        age = int(fields['age-ms'][0]) if 'age-ms' in fields else int(fields.get('age', ['0'])[0]) * 1000
+        lifetimes.append(value)
+        ages.append(age)
+        if row.expected == 'untouched' or age >= lifetime:
+            if value != lifetime:
+                failures.append(f'lifetime {value} at age {age}, expected {lifetime}')
+            continue
+        if value <= age:
+            failures.append(f'lifetime {value} at age {age} is stale on arrival')
+        if value < lifetime - (lifetime - age) * row.percent / 100:
+            failures.append(f'lifetime {value} at age {age} is below what the age allows')
+        if value > lifetime + (lifetime * row.percent // 100 if row.both else 0):
+            failures.append(f'lifetime {value} at age {age} is too high')
+    if not lifetimes:
+        return failures or ['no lifetimes']
+    wanted_age = row.upstream_age_ms if row.upstream_age_ms is not None else row.wait_ms
+    if not row.age_header:
+        wanted_age = wanted_age // 1000 * 1000
+    if min(ages) < wanted_age:
+        failures.append(f'ages from {min(ages)}, expected at least {wanted_age}')
+    if row.expected in ('narrowed', 'raised') and len(set(lifetimes)) < 2:
+        failures.append(f'every lifetime is {lifetimes[0]}')
+    if row.expected == 'raised' and max(lifetimes) <= lifetime:
+        failures.append(f'no lifetime above {lifetime}')
+    return failures
+
+
 SCENARIOS: dict[str, list[Scenario]] = {
+    'jitter': [
+        Scenario(
+            row.kind,
+            row.description,
+            f'{JITTER_REQUESTS} responses from one stored response: lifetimes within {row.expected}'
+            + (f', some below {row.spread[0]} and some above {row.spread[1]}' if row.spread else ', all the same'),
+            functools.partial(scenario_jitter, row),
+        )
+        for row in JITTER_ROWS
+    ]
+    + [
+        Scenario(
+            row.kind,
+            row.description,
+            f'{JITTER_AGE_REQUESTS} responses, each checked against the age it carries: {row.expected}',
+            functools.partial(scenario_jitter_age, row),
+        )
+        for row in JITTER_AGE_ROWS
+    ],
     'counters': [
         Scenario(
             row.kind,

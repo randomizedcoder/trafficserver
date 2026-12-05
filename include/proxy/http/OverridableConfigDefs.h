@@ -260,6 +260,8 @@
   X(SSL_CLIENT_CA_RPK_FILENAME,                     ssl_client_ca_rpk_filename,                 "proxy.config.ssl.client.CA.rpk.filename",                        STRING, NONE) \
   X(HTTP_CACHE_FINE_TIME,                           cache_fine_time,                            "proxy.config.http.cache.fine_time",                              INT,    GENERIC) \
   X(HTTP_CACHE_FINE_AGE_HEADER,                     cache_fine_age_header,                      "proxy.config.http.cache.fine_age_header",                        INT,    GENERIC) \
-  X(HTTP_CACHE_FINE_REQUEST,                        cache_fine_request,                         "proxy.config.http.cache.fine_request",                           INT,    GENERIC)
+  X(HTTP_CACHE_FINE_REQUEST,                        cache_fine_request,                         "proxy.config.http.cache.fine_request",                           INT,    GENERIC) \
+  X(HTTP_CACHE_FINE_JITTER,                         cache_fine_jitter,                          "proxy.config.http.cache.fine_jitter",                            INT,    GENERIC) \
+  X(HTTP_CACHE_FINE_JITTER_BOTH,                    cache_fine_jitter_both,                     "proxy.config.http.cache.fine_jitter_both",                       INT,    GENERIC)
 
 // clang-format on

@@ -1,0 +1,13 @@
+The base directive is varied as well as its companion.
+
+--- a/src/proxy/http/HttpCacheFine.cc
++++ b/src/proxy/http/HttpCacheFine.cc
+@@ -745,7 +745,7 @@
+ bool
+ jitter_line(std::string_view in, int64_t age, int percent, bool both, uint32_t draw, char *out, size_t cap, size_t &len)
+ {
+-  static constexpr std::string_view LIFETIMES[] = {"max-age-ms", "s-maxage-ms"};
++  static constexpr std::string_view LIFETIMES[] = {"max-age", "max-age-ms", "s-maxage-ms"};
+   static constexpr std::string_view WINDOWS[]   = {"stale-while-revalidate-ms", "stale-if-error-ms"};
+
+   std::string_view rest    = in;

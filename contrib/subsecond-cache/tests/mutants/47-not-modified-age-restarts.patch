@@ -1,0 +1,13 @@
+A 304 from a cache without a usable age drops the fine age of the stored response.
+
+--- a/src/proxy/http/HttpTransactFine.cc
++++ b/src/proxy/http/HttpTransactFine.cc
+@@ -271,7 +271,7 @@
+   auto age_ms = field_lines(response, AGE_MS_FIELD);
+
+   s->fine.received_age = HttpCacheFine::received_age(mode, age, age_ms);
+-  if (!s->fine.received_age && response.status_get() == HTTPStatus::NOT_MODIFIED) {
++  if (!s->fine.received_age && response.status_get() == HTTPStatus::NOT_MODIFIED && false) {
+     s->fine.received_age = HttpCacheFine::kept_age(mode, validated ? &*validated : nullptr, s->fine.request_sent);
+     s->fine.age_kept     = s->fine.received_age.has_value();
+   }

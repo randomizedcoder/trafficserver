@@ -158,6 +158,8 @@ struct HttpStatsBlock {
   Metrics::Counter::AtomicType *cache_fine_fallback_companion;
   Metrics::Counter::AtomicType *cache_fine_fallback_policy;
   Metrics::Counter::AtomicType *cache_fine_fallback_range;
+  Metrics::Counter::AtomicType *cache_fine_kept;
+  Metrics::Counter::AtomicType *cache_fine_jittered;
   Metrics::Counter::AtomicType *cache_fine_used;
   Metrics::Counter::AtomicType *cache_open_read_end_time;
   Metrics::Counter::AtomicType *cache_open_write_adjust_thread;
@@ -558,6 +560,10 @@ struct OverridableHttpConfigParams {
   MgmtByte cache_fine_age_header = 0;
   /// Whether request companions such as max-age-ms are applied.
   MgmtByte cache_fine_request = 0;
+  /// Percentage by which millisecond lifetimes sent to clients are varied; 0 leaves them alone.
+  MgmtByte cache_fine_jitter = 0;
+  /// Whether the variation may raise a lifetime as well as lower it.
+  MgmtByte cache_fine_jitter_both = 0;
 
   MgmtByte keep_alive_enabled_in  = 1;
   MgmtByte keep_alive_enabled_out = 1;

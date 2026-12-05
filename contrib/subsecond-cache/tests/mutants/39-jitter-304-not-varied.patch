@@ -1,0 +1,13 @@
+A 304 to a conditional client carries the lifetime as received.
+
+--- a/src/proxy/http/HttpTransact.cc
++++ b/src/proxy/http/HttpTransact.cc
+@@ -8573,8 +8573,6 @@
+           }
+         }
+         HttpTransactFine::set_not_modified_age(s, base_response, outgoing_response);
+-        // A 304 renews the recipient's copy, so one sent unvaried would bring the recipients back into step.
+-        HttpTransactFine::jitter_cache_control(s, outgoing_response);
+         break;
+
+       case HTTPStatus::PRECONDITION_FAILED:

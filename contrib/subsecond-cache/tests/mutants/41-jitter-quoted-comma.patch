@@ -1,0 +1,16 @@
+A comma inside a quoted string ends a directive, so a name inside the string is varied.
+
+--- a/src/proxy/http/HttpCacheFine.cc
++++ b/src/proxy/http/HttpCacheFine.cc
+@@ -763,7 +763,10 @@
+   };
+
+   while (!rest.empty()) {
+-    std::string_view member      = trim(next_member(rest));
++    size_t           comma       = rest.find(',');
++    std::string_view member      = trim(rest.substr(0, comma));
++
++    rest.remove_prefix(comma == std::string_view::npos ? rest.size() : comma + 1);
+     size_t           name_length = 0;
+
+     while (name_length < member.size() && is_token_char(member[name_length])) {

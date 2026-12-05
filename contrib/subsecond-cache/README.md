@@ -8,12 +8,70 @@ Everything is off by default.
 | `proxy.config.http.cache.fine_time` | 0, 1, 2 | Off; upstream is an origin; upstream is a cache that sends `Age-Ms` |
 | `proxy.config.http.cache.fine_age_header` | 0, 1 | Send `Age-Ms` |
 | `proxy.config.http.cache.fine_request` | 0, 1 | Apply request `max-age-ms`, `min-fresh-ms`, `max-stale-ms` |
+| `proxy.config.http.cache.fine_jitter` | 0 to 50 | Percentage by which each response sent has its millisecond lifetimes lowered at random; 0 is off |
+| `proxy.config.http.cache.fine_jitter_both` | 0, 1 | Let the jitter raise lifetimes as well as lower them |
 
-All three can be set per remap rule with `conf_remap`. The log field `cfs`
+All five can be set per remap rule with `conf_remap`. The log field `cfs`
 says why a response did or did not get millisecond freshness, and the
 metrics `proxy.process.http.cache.fine.*` count the same outcomes: `used`,
-the four fallbacks and `clock`. The stale windows are applied by the
+the four fallbacks, `clock` and `kept`. The stale windows are applied by the
 `stale_response` plugin, through `TSHttpTxnCacheFineInfoGet`.
+
+## A 304 and the age
+
+Unmodified, Traffic Server answers a conditional request from a stored
+response with a 304 that has `Date` and `Cache-Control` and no `Age`. The
+recipient replaces its fields with those and takes the response as new: an
+edge behind such a shield reused a response for 4.5 s on a 2 s lifetime.
+
+- With `fine_time` on, a 304 answered from a stored response carries `Age`,
+  and `Age-Ms` where `fine_age_header` is on. With `fine_time` off the 304
+  is as before.
+- With `fine_time` at 2, a 304 from upstream that has no usable `Age` and
+  `Age-Ms` does not renew the stored response: it keeps the age it had.
+  `cfs` is `kept`. The response is sent for that request and stays as stale
+  as it was, so each request validates until upstream sends an age.
+
+## Lifetime jitter
+
+Caches that are sent the same lifetime at the same moment all ask again at
+the same moment. With `fine_jitter` at 10, a response received with
+`max-age-ms=500` is sent with a value from 450 to 500, different for each
+response.
+
+- The arguments of `max-age-ms`, `s-maxage-ms`, `stale-while-revalidate-ms`
+  and `stale-if-error-ms` in `Cache-Control` move, all on one random
+  number in a response. The directives in whole seconds, `Age` and `Age-Ms` do
+  not.
+- It applies to every response sent to a client: forwarded, from the cache,
+  and a 304. It does not need `fine_time`.
+- The stored response is not changed, and the cache expires it at the
+  lifetime it received.
+- By default lifetimes are only lowered, so at age zero the average sent
+  falls by half the percentage. With `fine_jitter_both` it is kept, and a
+  lifetime sent can be longer than the origin's.
+- A `Cache-Control` line longer than 1 KiB is sent as received.
+- The random numbers come from the event thread's own generator: no lock,
+  no system call. They are not for anything secret.
+- `proxy.process.http.cache.fine.jittered` counts the responses changed.
+- A response sent with an age loses only a share of what is left of its
+  lifetime: with `Age-Ms: 1000` and `max-age-ms=2000`, 10 sends 1900 to
+  2000, so the response never arrives already stale. The age is the one in
+  the response, `Age-Ms` or else `Age`. With `fine_jitter_both` it can
+  still rise by a share of the whole. Stale windows are not reduced by the
+  age. A 304 carries the age, and is varied like a 200.
+- Use lowering alone on the server whose recipients see an age of zero,
+  normally the origin. On a shield it costs requests and does not spread
+  the edges: each expires before the shield's copy does, is given the same
+  copy, and asks again with the others. `fine_jitter_both` on a shield does
+  spread them. `fanout.py`, this server as shield and ten edges, 500 ms
+  lifetime, 4 December 2026:
+
+| Setting | Edge requests/s | Most in any 10 ms |
+|---|---|---|
+| off | 38.5 | 17 |
+| 10 | 55.1 | 20 |
+| 10 with `fine_jitter_both` | 29.6 | 6 |
 
 ## Required with short lifetimes
 
@@ -69,7 +127,9 @@ The working tree is not patched.
 ## Mutants
 
 Numbers 1 to 19 are those of the nginx prototype, so the two lists can be
-compared. Numbers from 20 are specific to this implementation.
+compared. Numbers from 20 are this implementation's own and do not match the
+nginx patches with those numbers. 35 to 45 are the jitter mutants and 46
+to 48 those for the age on a 304.
 
 Not applicable here:
 
@@ -93,10 +153,19 @@ They need `nginx`, `wrk` and `ffmpeg` on the path.
 | `workload.py demo` | One short run of each policy: HLS players behind a shield and an edge, time from a segment's publication to its discovery |
 | `workload.py bench` | The same, repeated, paced and unpaced, idle and loaded |
 | `layers.py` | Staleness of responses leaving the last of a chain of caches, `max-age=1` against `max-age=0, max-age-ms=100` |
+| `fanout.py` | How many of a set of edge caches refresh one object within the same few milliseconds, with and without jitter at the sender |
 
     python3 contrib/subsecond-cache/workload.py demo --ats <prefix> \
         --baseline <prefix of an unmodified build> --nginx <nginx binary>
     python3 contrib/subsecond-cache/layers.py --ats <prefix> --nginx <nginx binary> [--wan]
+
+    python3 contrib/subsecond-cache/fanout.py --ats <prefix> --nginx <nginx binary> --jitter 10
+
+`fanout.py` takes `--shield ats|nginx|none` and `--edge ats|nginx`. With
+`--shield none` the edges hear the origin, which then has to be an nginx
+with `cache_fine_jitter`. `--validator` gives the object an `ETag`, so that
+an edge whose copy expires validates it; without, every refresh is a full
+fetch and no 304 is exchanged.
 
 `layers.py --chain ats,nginx,...` mixes in nginx caches; those positions need
 `--nginx-fine`, an nginx built with the same proposal. `workload.py` always
