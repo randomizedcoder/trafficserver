@@ -1,0 +1,14 @@
+With fine time off a fine entry is fresh for as long as its base directive says.
+
+--- a/src/proxy/http/HttpTransactFine.cc
++++ b/src/proxy/http/HttpTransactFine.cc
+@@ -380,9 +380,6 @@
+
+   if (mode == Mode::OFF) {
+     // Whole seconds decide, but a response stored with a millisecond deadline is never fresh past it.
+-    if (*age >= lifetime) {
+-      return Freshness_t::STALE;
+-    }
+     return std::nullopt;
+   }
+

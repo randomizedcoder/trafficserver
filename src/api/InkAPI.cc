@@ -57,6 +57,7 @@
 #include "proxy/http2/Http2ClientSession.h"
 #include "proxy/PoolableSession.h"
 #include "proxy/http/HttpSM.h"
+#include "proxy/http/HttpTransactFine.h"
 #include "proxy/http/HttpConfig.h"
 #include "proxy/http/OverridableConfigDefs.h"
 #include "proxy/PluginHttpConnect.h"
@@ -4927,6 +4928,17 @@ TSHttpTxnCacheLookupUrlSet(TSHttpTxn txnp, TSMBuffer bufp, TSMLoc obj)
   }
 
   return TS_SUCCESS;
+}
+
+TSReturnCode
+TSHttpTxnCacheFineInfoGet(TSHttpTxn txnp, TSCacheFineInfo *info)
+{
+  sdk_assert(sdk_sanity_check_txn(txnp) == TS_SUCCESS);
+  sdk_assert(info != nullptr);
+
+  HttpSM *sm = reinterpret_cast<HttpSM *>(txnp);
+
+  return HttpTransactFine::cached_info(&sm->t_state, info) ? TS_SUCCESS : TS_ERROR;
 }
 
 TSReturnCode

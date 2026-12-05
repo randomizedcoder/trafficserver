@@ -1,0 +1,13 @@
+Every fallback writes a diagnostic, with no rate limit.
+
+--- a/src/proxy/http/HttpCacheFine.cc
++++ b/src/proxy/http/HttpCacheFine.cc
+@@ -688,7 +688,7 @@
+
+   int64_t second = now_ms / 1000;
+
+-  if (limiter.seen[index] && second == limiter.second[index]) {
++  if (false && limiter.seen[index] && second == limiter.second[index]) {
+     ++limiter.skipped[index];
+     return std::nullopt;
+   }

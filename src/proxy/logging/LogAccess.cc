@@ -1625,6 +1625,21 @@ LogAccess::marshal_version_string(char *buf)
   -------------------------------------------------------------------------*/
 
 int
+LogAccess::marshal_cache_fine_status(char *buf)
+{
+  std::string_view status = m_data->get_cache_fine_status();
+  int              len    = padded_length(status.size() + 1);
+
+  if (buf) {
+    marshal_mem(buf, status.data(), status.size(), len);
+  }
+  return len;
+}
+
+/*-------------------------------------------------------------------------
+  -------------------------------------------------------------------------*/
+
+int
 LogAccess::marshal_proxy_protocol_version(char *buf)
 {
   const char *version_str;

@@ -23,6 +23,7 @@ add_executable(
   test_ConnectingEntry.cc
   test_error_page_selection.cc
   test_ForwardedConfig.cc
+  test_HttpCacheFine.cc
   test_HttpConfig.cc
   test_HttpSessionManager.cc
   test_HttpSM.cc

@@ -37,6 +37,7 @@
 using namespace std::literals;
 
 #include "proxy/http/HttpTransact.h"
+#include "proxy/http/HttpTransactFine.h"
 #include "proxy/http/HttpTransactHeaders.h"
 #include "proxy/http/HttpSM.h"
 #include "proxy/http/HttpCacheSM.h" //Added to get the scope of HttpCacheSM object - YTS Team, yamsat
@@ -2714,6 +2715,7 @@ HttpTransact::HandleCacheOpenReadHitFreshness(State *s)
 
   s->request_sent_time      = obj->request_sent_time_get();
   s->response_received_time = obj->response_received_time_get();
+  HttpTransactFine::cache_hit(s, obj);
 
   // There may be clock skew if one of the machines
   // went down and we do not have the correct delta
@@ -3350,7 +3352,8 @@ HttpTransact::handle_cache_write_lock(State *s)
   case CacheWriteLock_t::READ_RETRY:
     s->request_sent_time      = UNDEFINED_TIME;
     s->response_received_time = UNDEFINED_TIME;
-    s->cache_info.action      = CacheAction_t::LOOKUP;
+    s->fine.forget_response();
+    s->cache_info.action = CacheAction_t::LOOKUP;
     if (!s->cache_info.object_read) {
       //  Write failed and read retry triggered
       //  Clean up server_request and re-initiate
@@ -3423,6 +3426,7 @@ HttpTransact::handle_cache_write_lock(State *s)
       s->response_received_time = obj->response_received_time_get();
       s->request_sent_time      = std::min(s->client_request_time, s->request_sent_time);
       s->response_received_time = std::min(s->client_request_time, s->response_received_time);
+      HttpTransactFine::cache_hit(s, obj);
 
       // Evaluate actual document freshness. Pass true to skip the STALE_ON_REVALIDATE
       // short-circuit so we get the real freshness, not the "return FRESH to bypass revalidation" result.
@@ -3541,6 +3545,7 @@ HttpTransact::HandleCacheOpenReadMiss(State *s)
   s->cache_info.object_read = nullptr;
   s->request_sent_time      = UNDEFINED_TIME;
   s->response_received_time = UNDEFINED_TIME;
+  s->fine.forget_response();
   SET_VIA_STRING(VIA_CACHE_RESULT, VIA_CACHE_MISS);
   if (GET_VIA_STRING(VIA_DETAIL_CACHE_LOOKUP) == ' ') {
     SET_VIA_STRING(VIA_DETAIL_CACHE_LOOKUP, VIA_DETAIL_MISS_NOT_CACHED);
@@ -3777,6 +3782,7 @@ HttpTransact::HandleResponse(State *s)
   s->response_received_time = ink_local_time();
   ink_assert(s->response_received_time >= s->request_sent_time);
   s->current.now = s->response_received_time;
+  HttpTransactFine::response_received(s);
 
   TxnDbg(dbg_ctl_http_trans, "response_received_time: %" PRId64, (int64_t)s->response_received_time);
   dump_header(dbg_ctl_http_hdrs, &s->hdr_info.server_response, s->state_machine_id(), "Incoming O.S. Response");
@@ -3841,6 +3847,9 @@ HttpTransact::HandleUpdateCachedObject(State *s)
     }
     s->request_sent_time      = s->cache_info.object_read->request_sent_time_get();
     s->response_received_time = s->cache_info.object_read->response_received_time_get();
+    // Only the headers change, so the object keeps the fine times it was stored with.
+    s->fine.store_times = s->cache_info.object_read->fine_times_get();
+    s->fine.store_clock = s->cache_info.object_read->fine_clock_get();
     if (s->api_update_cached_object == UpdateCachedObject_t::CONTINUE) {
       TRANSACT_RETURN(StateMachineAction_t::CACHE_ISSUE_UPDATE, HttpTransact::HandleUpdateCachedObjectContinue);
     } else {
@@ -5270,6 +5279,8 @@ HttpTransact::merge_and_update_headers_for_cache_update(State *s)
     delete_warning_value(cached_hdr, HTTPWarningCode::REVALIDATION_FAILED);
   }
 
+  HttpTransactFine::headers_merged(s, cached_hdr);
+
   // Heal a header bloated by earlier revalidations now that it is final and about to be written.
   compact_cached_response_header(cached_hdr);
 
@@ -6512,6 +6523,11 @@ HttpTransact::is_stale_cache_response_returnable(State *s)
   }
 
   HTTPHdr *cached_response = s->cache_info.object_read->response_get();
+
+  if (HttpTransactFine::refuse_stale(s)) {
+    TxnDbg(dbg_ctl_http_trans, "elapsed time of the document is unknown");
+    return false;
+  }
 
   // First check if client allows cached response
   // Note does_client_permit_lookup was set to
@@ -7992,6 +8008,16 @@ HttpTransact::what_is_document_freshness(State *s, HTTPHdr *client_request, HTTP
       break;
     }
   }
+
+  // The configured revalidate_after replaces the response's lifetime altogether, whatever its precision.
+  if (s->cache_control.revalidate_after < 0 && s->cache_info.object_read != nullptr &&
+      s->cache_info.object_read->response_get() == cached_obj_response) {
+    if (auto fine = HttpTransactFine::freshness(s, client_request, os_specifies_revalidate != 0); fine) {
+      TxnDbg(dbg_ctl_http_match, "millisecond freshness decides: %d", static_cast<int>(*fine));
+      return *fine;
+    }
+  }
+
   //////////////////////////////////////////////////////////////////////
   // the normal expiration policy allows serving a doc from cache if: //
   //     basic:          (current_age <= fresh_limit)                 //
@@ -8427,6 +8453,7 @@ HttpTransact::build_request(State *s, HTTPHdr *base_request, HTTPHdr *outgoing_r
 
   s->request_sent_time = ink_local_time();
   s->current.now       = s->request_sent_time;
+  HttpTransactFine::request_sent(s);
 
   // The assert is backwards in this case because request is being (re)sent.
   ink_assert(s->request_sent_time >= s->response_received_time);
@@ -8491,6 +8518,7 @@ HttpTransact::build_response(State *s, HTTPHdr *base_response, HTTPHdr *outgoing
         HttpTransactHeaders::insert_time_and_age_headers_in_response(s->request_sent_time, s->response_received_time,
                                                                      s->current.now, base_response, outgoing_response);
       }
+      HttpTransactFine::set_age_fields(s, outgoing_response, s->txn_conf->insert_age_in_response != 0);
 
       // Note: We need to handle the "Content-Length" header first here
       //  since handle_content_length_header()

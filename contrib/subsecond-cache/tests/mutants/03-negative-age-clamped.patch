@@ -1,0 +1,17 @@
+Times that run backwards give age zero instead of a clock fault.
+
+--- a/src/proxy/http/HttpCacheFine.cc
++++ b/src/proxy/http/HttpCacheFine.cc
+@@ -527,9 +527,11 @@
+ std::optional<int64_t>
+ current_age_ms(int64_t age_value, int64_t request, int64_t response, int64_t now, int64_t resolution)
+ {
+-  if (age_value < 0 || response < request || now < response) {
++  if (age_value < 0) {
+     return std::nullopt;
+   }
++  response = std::max(response, request);
++  now      = std::max(now, response);
+   if (resolution < 1) {
+     resolution = 1;
+   }

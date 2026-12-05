@@ -157,6 +157,7 @@ Cache Details
 .. _crra:
 .. _cwra:
 .. _cccs:
+.. _cfs:
 
 These log fields reveal details of the |TS| proxy interaction with its own
 cache while attempting to service incoming client requests.
@@ -191,6 +192,18 @@ cccs  Proxy Cache    Cache collapsed connection success;
                      -1: collapsing was attempted but failed, request went upstream
                      0: collapsing was unnecessary
                      1: attempted to collapse and got a cache hit on subsequent read attempts
+cfs   Proxy Cache    Cache fine status. Whether millisecond freshness applied to
+                     the response, see
+                     :ts:cv:`proxy.config.http.cache.fine_time`: not relevant
+                     (``-``), millisecond age and a companion directive in use
+                     (``used``), nothing finer than whole seconds asked for
+                     (``coarse``), companion present on a response other than
+                     200 (``fallback:policy``), companion unpaired, repeated
+                     or malformed (``fallback:companion``), ``Age`` and
+                     ``Age-Ms`` missing or inconsistent (``fallback:age``),
+                     received age too large (``fallback:range``), or a cached
+                     object refused because its elapsed time could not be
+                     accounted for (``clock``).
 ===== ============== ==========================================================
 
 .. _admin-logging-fields-txn:

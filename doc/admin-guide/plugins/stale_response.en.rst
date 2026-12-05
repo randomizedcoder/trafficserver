@@ -76,6 +76,21 @@ to 1 GB, but can be configured with: ``--max-memory-usage <size>``
 The plugin by default will only perform one asynchronous request at a time for
 a given URL. This can be changed with the ``--force-parallel-async`` option.
 
+Millisecond windows
+===================
+
+When :ts:cv:`proxy.config.http.cache.fine_time` is on and a cached response
+has millisecond freshness, the plugin takes the age, the lifetime and both
+windows from |TS| in milliseconds, see
+:func:`TSHttpTxnCacheFineInfoGet`. A response with
+``max-age=0, max-age-ms=200, stale-while-revalidate=0, stale-while-revalidate-ms=200``
+is then served stale, and refreshed behind the response, from 200 to 399
+milliseconds of age. The default and minimum values above are in whole
+seconds and are not applied to such a response. The response the plugin
+stores after a refresh keeps its millisecond age.
+
+Every other response is handled in whole seconds.
+
 Logging
 =======
 

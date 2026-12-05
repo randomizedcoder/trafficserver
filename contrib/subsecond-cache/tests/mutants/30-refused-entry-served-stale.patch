@@ -1,0 +1,13 @@
+An entry refused for its clock is served stale when the origin fails.
+
+--- a/src/proxy/http/HttpTransactFine.cc
++++ b/src/proxy/http/HttpTransactFine.cc
+@@ -410,7 +410,7 @@
+ bool
+ refuse_stale(const State *s)
+ {
+-  return s->fine.clock_fault && mode_of(s) != Mode::OFF;
++  return false;
+ }
+
+ void

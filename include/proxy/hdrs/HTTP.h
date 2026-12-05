@@ -1410,6 +1410,11 @@ struct HTTPCacheAlt {
   int32_t m_object_key[sizeof(CryptoHash) / sizeof(int32_t)];
   int32_t m_object_size[2];
 
+  /// Millisecond parts of the request and response times and of the received age, as packed by
+  /// HttpCacheFine::pack(). Zero when the response has no age known in milliseconds.
+  /// This member and @c m_fine_clock occupy what was alignment padding, so the size is unchanged.
+  uint32_t m_fine_times = 0;
+
   HTTPHdr m_request_hdr;
   HTTPHdr m_response_hdr;
 
@@ -1419,6 +1424,9 @@ struct HTTPCacheAlt {
   /// # of fragment offsets in this alternate.
   /// @note This is one less than the number of fragments.
   int m_frag_offset_count = 0;
+  /// Low 32 bits of wall clock minus monotonic clock, in milliseconds, when the response was
+  /// received. A different value at read time means the elapsed time cannot be accounted for.
+  uint32_t m_fine_clock = 0;
   /// Type of offset for a fragment.
   using FragOffset = uint64_t;
   /// Table of fragment offsets.
@@ -1559,6 +1567,23 @@ public:
   response_set(const HTTPHdr *resp)
   {
     m_alt->m_response_hdr.copy(resp);
+  }
+
+  uint32_t
+  fine_times_get() const
+  {
+    return m_alt->m_fine_times;
+  }
+  uint32_t
+  fine_clock_get() const
+  {
+    return m_alt->m_fine_clock;
+  }
+  void
+  fine_times_set(uint32_t times, uint32_t clock)
+  {
+    m_alt->m_fine_times = times;
+    m_alt->m_fine_clock = clock;
   }
 
   void

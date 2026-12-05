@@ -1,0 +1,13 @@
+A received age too large for the stored Age is used anyway.
+
+--- a/src/proxy/http/HttpTransactFine.cc
++++ b/src/proxy/http/HttpTransactFine.cc
+@@ -204,7 +204,7 @@
+     return;
+   }
+   // The whole seconds are kept in the Age field of the stored response.
+-  if (*fine.received_age / 1000 > std::numeric_limits<int32_t>::max()) {
++  if (false && *fine.received_age / 1000 > std::numeric_limits<int32_t>::max()) {
+     set_status(s, Status::FALLBACK_RANGE, fine.response_received);
+     return;
+   }

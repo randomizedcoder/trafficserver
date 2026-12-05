@@ -1,0 +1,13 @@
+A stale window is honoured beside must-revalidate.
+
+--- a/src/proxy/http/HttpCacheFine.cc
++++ b/src/proxy/http/HttpCacheFine.cc
+@@ -453,7 +453,7 @@
+   bool             by_s_maxage  = shared && d.s_maxage.present();
+   const Directive &base         = by_s_maxage ? d.s_maxage : d.max_age;
+   const Directive &companion    = by_s_maxage ? d.s_maxage_ms : d.max_age_ms;
+-  bool             stale_ok     = !by_s_maxage && !d.must_revalidate && !(shared && d.proxy_revalidate);
++  bool             stale_ok     = !by_s_maxage && !(shared && d.proxy_revalidate);
+   bool             fine_allowed = http_status == 200;
+   bool             effective    = false;
+

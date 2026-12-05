@@ -28,6 +28,7 @@
 #include "proxy/hdrs/HdrHeap.h"
 #include "tscore/ink_memory.h"
 
+#include <algorithm>
 #include <cstring>
 #include <limits>
 #include <vector>
@@ -175,6 +176,78 @@ TEST_CASE("unmarshal_http_info selects the decoder matching the object version",
     check_offsets_are_sequential(doc.alt());
     CHECK(reinterpret_cast<char *>(doc.alt()->m_frag_offsets) != doc.doc()->hdr() + ALT_MARSHAL_SIZE);
     free_frag_offsets(doc.alt());
+  }
+}
+
+namespace
+{
+enum class Kind { POSITIVE, NEGATIVE, BOUNDARY, CORNER };
+
+uint32_t constexpr FINE_TIMES = 0x8001E240;
+uint32_t constexpr FINE_CLOCK = 0xDEADBEEF;
+
+struct FineWordsRow {
+  Kind        kind;
+  const char *description;
+  uint8_t     major;
+  uint8_t     minor;
+  bool        live; ///< The alternate was unmarshalled before, as one from the RAM cache is.
+  uint32_t    stored_times;
+  uint32_t    stored_clock;
+  uint32_t    expected_times;
+  uint32_t    expected_clock;
+};
+
+const std::vector<FineWordsRow> fine_words_rows = {
+  {Kind::POSITIVE, "a 24.4 document keeps its fine words",                          24,                     4,                      false, FINE_TIMES, FINE_CLOCK, FINE_TIMES, FINE_CLOCK},
+  {Kind::POSITIVE, "the current version keeps its fine words",                      CACHE_DB_MAJOR_VERSION, CACHE_DB_MINOR_VERSION, false, FINE_TIMES,
+   FINE_CLOCK,                                                                                                                                                     FINE_TIMES, FINE_CLOCK},
+  {Kind::BOUNDARY, "a 24.4 document with zero words is a whole second entry",       24,                     4,                      false, 0,          0,          0,          0         },
+  {Kind::BOUNDARY, "a 24.4 document keeps a clock word beside a zero times word",   24,                     4,                      false, 0,          FINE_CLOCK, 0,          FINE_CLOCK},
+  {Kind::NEGATIVE, "a 24.3 document has leftover memory in both words",             24,                     3,                      false, FINE_TIMES, FINE_CLOCK, 0,          0         },
+  {Kind::NEGATIVE, "a 24.3 document with only the times word set",                  24,                     3,                      false, FINE_TIMES, 0,          0,          0         },
+  {Kind::NEGATIVE, "a 24.3 document with only the clock word set",                  24,                     3,                      false, 0,          FINE_CLOCK, 0,          0         },
+  {Kind::NEGATIVE, "a 24.2 document has leftover memory in both words",             24,                     2,                      false, FINE_TIMES, FINE_CLOCK, 0,          0         },
+  {Kind::CORNER,   "a 24.1 document goes through the older decoder and is cleared", 24,                     1,                      false, FINE_TIMES, FINE_CLOCK, 0,          0         },
+  {Kind::CORNER,   "a 24.3 document with all bits set in both words",               24,                     3,                      false, 0xFFFFFFFF, 0xFFFFFFFF, 0,          0         },
+  {Kind::CORNER,   "a live alternate of an older document is not written to",       24,                     3,                      true,  FINE_TIMES, FINE_CLOCK, FINE_TIMES,
+   FINE_CLOCK                                                                                                                                                                            },
+};
+} // end anonymous namespace
+
+TEST_CASE("unmarshal_http_info clears the fine time words of documents written before they existed",
+          "[cache][unmarshal][compat][fine]")
+{
+  for (const FineWordsRow &row : fine_words_rows) {
+    CAPTURE(row.description);
+
+    ts::VersionNumber const version{row.major, row.minor};
+    DocBuffer               doc{version < CACHE_DB_FRAG_OFFSET_TABLE_VERSION ? make_v24_1_doc(row.major, row.minor) :
+                                                                               make_v24_2_doc(row.major, row.minor)};
+    Ptr<IOBufferData>       buf;
+
+    if (row.live) {
+      REQUIRE(CacheVC::unmarshal_http_info(doc.doc(), buf));
+      REQUIRE(doc.alt()->m_magic == CacheAltMagic::ALIVE);
+    }
+    doc.alt()->m_fine_times = row.stored_times;
+    doc.alt()->m_fine_clock = row.stored_clock;
+
+    REQUIRE(CacheVC::unmarshal_http_info(doc.doc(), buf));
+    CHECK(doc.alt()->m_fine_times == row.expected_times);
+    CHECK(doc.alt()->m_fine_clock == row.expected_clock);
+    check_offsets_are_sequential(doc.alt());
+    // Only the older decoder copies the offset table out of the buffer.
+    if (version < CACHE_DB_FRAG_OFFSET_TABLE_VERSION) {
+      free_frag_offsets(doc.alt());
+    }
+  }
+}
+
+TEST_CASE("the fine time compatibility table has rows of every kind", "[cache][unmarshal][compat][fine]")
+{
+  for (Kind kind : {Kind::POSITIVE, Kind::NEGATIVE, Kind::BOUNDARY, Kind::CORNER}) {
+    CHECK(std::ranges::any_of(fine_words_rows, [kind](const FineWordsRow &row) { return row.kind == kind; }));
   }
 }
 

@@ -1,0 +1,13 @@
+A 304 does not give the entry a new fine age.
+
+--- a/src/proxy/http/HttpTransactFine.cc
++++ b/src/proxy/http/HttpTransactFine.cc
+@@ -313,7 +313,7 @@
+ void
+ headers_merged(State *s, HTTPHdr *cached_hdr)
+ {
+-  if (mode_of(s) == Mode::OFF) {
++  if (mode_of(s) == Mode::OFF || true) {
+     return;
+   }
+

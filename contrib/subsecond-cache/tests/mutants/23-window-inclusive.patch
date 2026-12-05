@@ -1,0 +1,15 @@
+The plugin serves stale at exactly the end of the stale window.
+
+--- a/plugins/experimental/stale_response/FineWindow.h
++++ b/plugins/experimental/stale_response/FineWindow.h
+@@ -66,8 +66,8 @@
+     // Compared as time spent stale, so a large lifetime and window cannot overflow a sum.
+     int64_t staleness = fine->age_ms - fine->lifetime_ms;
+
+-    windows.stale_while_revalidate = staleness < fine->stale_while_revalidate_ms;
+-    windows.stale_if_error         = staleness < fine->stale_if_error_ms;
++    windows.stale_while_revalidate = staleness <= fine->stale_while_revalidate_ms;
++    windows.stale_if_error         = staleness <= fine->stale_if_error_ms;
+     return windows;
+   }
+

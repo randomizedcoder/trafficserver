@@ -1,0 +1,13 @@
+Age counts from when the response arrived, not from when the request was sent.
+
+--- a/src/proxy/http/HttpTransactFine.cc
++++ b/src/proxy/http/HttpTransactFine.cc
+@@ -213,7 +213,7 @@
+     return;
+   }
+
+-  fine.times = HttpCacheFine::Times{fine.request_sent, fine.response_received, *fine.received_age};
++  fine.times = HttpCacheFine::Times{fine.response_received, fine.response_received, *fine.received_age};
+   fine.store_times =
+     HttpCacheFine::pack({static_cast<uint16_t>(fine.request_sent % 1000), static_cast<uint16_t>(fine.response_received % 1000),
+                          static_cast<uint16_t>(*fine.received_age % 1000)});

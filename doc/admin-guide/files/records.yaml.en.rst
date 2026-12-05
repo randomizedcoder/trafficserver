@@ -3347,6 +3347,47 @@ Cache Control
    Responses without ``max-age`` are controlled by :ts:cv:`proxy.config.http.cache.max_stale_age`
    alone.
 
+.. ts:cv:: CONFIG proxy.config.http.cache.fine_time INT 0
+   :reloadable:
+   :overridable:
+
+   Enables cache freshness in milliseconds, using the ``max-age-ms``, ``s-maxage-ms``,
+   ``stale-while-revalidate-ms`` and ``stale-if-error-ms`` response directives. Each is the
+   companion of the directive without ``-ms`` and is used only when that directive is present, with
+   a valid value, in the same field. The value says what the upstream is, because only a response
+   whose whole age is accounted for in milliseconds can be given a millisecond deadline.
+
+   ===== ======================================================================
+   Value Description
+   ===== ======================================================================
+   ``0`` Off. Companion directives are ignored.
+   ``1`` The upstream is an origin server. A response that carries neither
+         ``Age`` nor ``Age-Ms`` has an age of zero when it is sent.
+   ``2`` The upstream is a cache that implements this and sends ``Age-Ms``.
+         ``Age`` and ``Age-Ms`` are used when each appears once and they agree.
+   ===== ======================================================================
+
+   A response that does not meet the condition is cached as it would be with this setting off, and
+   the reason is given by the ``cfs`` log field. An ``Age-Ms`` field received from the upstream is
+   never forwarded. Entries written with this setting on are read in whole seconds when it is off.
+
+.. ts:cv:: CONFIG proxy.config.http.cache.fine_age_header INT 0
+   :reloadable:
+   :overridable:
+
+   When ``1``, a response served with an age known in milliseconds carries ``Age-Ms`` as well as
+   ``Age``. Enable this only towards a downstream cache that sets
+   :ts:cv:`proxy.config.http.cache.fine_time` to ``2`` for this proxy; other recipients have no use
+   for the finer timing.
+
+.. ts:cv:: CONFIG proxy.config.http.cache.fine_request INT 0
+   :reloadable:
+   :overridable:
+
+   When ``1``, the ``max-age-ms``, ``min-fresh-ms`` and ``max-stale-ms`` request directives are
+   applied to cached responses whose age is known in milliseconds. Each needs its companion
+   directive in the same field.
+
 .. ts:cv:: CONFIG proxy.config.http.cache.guaranteed_min_lifetime INT 0
    :reloadable:
    :overridable:

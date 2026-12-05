@@ -619,6 +619,14 @@ enum TSCacheLookupResult {
   TS_CACHE_LOOKUP_SKIPPED,
 };
 
+/// Millisecond freshness of the cached object a transaction looked up.
+struct TSCacheFineInfo {
+  int64_t age_ms;                    ///< Current age.
+  int64_t lifetime_ms;               ///< Freshness lifetime.
+  int64_t stale_while_revalidate_ms; ///< Window after the lifetime in which a stale response can be served while it is revalidated.
+  int64_t stale_if_error_ms;         ///< Window after the lifetime in which a stale response can be served on an error.
+};
+
 enum TSCacheDataType {
   TS_CACHE_DATA_TYPE_NONE,
   TS_CACHE_DATA_TYPE_HTTP,
@@ -924,6 +932,9 @@ enum TSOverridableConfigKey {
   TS_CONFIG_HTTP_BYPASS_PARENT,
   TS_CONFIG_HTTP_REJECT_HEAD_WITH_CONTENT,
   TS_CONFIG_SSL_CLIENT_CA_RPK_FILENAME,
+  TS_CONFIG_HTTP_CACHE_FINE_TIME,
+  TS_CONFIG_HTTP_CACHE_FINE_AGE_HEADER,
+  TS_CONFIG_HTTP_CACHE_FINE_REQUEST,
   TS_CONFIG_LAST_ENTRY,
 };
 

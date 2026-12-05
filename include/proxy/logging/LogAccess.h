@@ -286,6 +286,7 @@ public:
   int marshal_cache_read_retries(char *);                          // INT
   int marshal_cache_write_retries(char *);                         // INT
   int marshal_cache_collapsed_connection_success(char *);          // INT
+  int marshal_cache_fine_status(char *);                           // STR
   int marshal_proxy_protocol_version(char *);                      // STR
   int marshal_proxy_protocol_src_ip(char *);                       // STR
   int marshal_proxy_protocol_dst_ip(char *);                       // STR

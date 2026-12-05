@@ -1050,6 +1050,17 @@ TransactionLogData::get_http_return_code_setter_name() const
   return {};
 }
 
+// ===== Cache fine time =====
+
+std::string_view
+TransactionLogData::get_cache_fine_status() const
+{
+  if (likely(m_http_sm != nullptr)) {
+    return HttpCacheFine::status_name(m_http_sm->t_state.fine.status);
+  }
+  return HttpCacheFine::status_name(HttpCacheFine::Status::NONE);
+}
+
 // ===== Proxy Protocol =====
 
 int

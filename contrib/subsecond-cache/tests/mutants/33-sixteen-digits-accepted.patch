@@ -1,0 +1,13 @@
+A companion of more than fifteen digits is used.
+
+--- a/src/proxy/http/HttpCacheFine.cc
++++ b/src/proxy/http/HttpCacheFine.cc
+@@ -379,7 +379,7 @@
+ std::optional<int64_t>
+ parse_delta_ms(std::string_view text)
+ {
+-  constexpr size_t MAX_DIGITS = 15;
++  constexpr size_t MAX_DIGITS = 18;
+   int64_t          value      = 0;
+
+   if (text.empty() || text.size() > MAX_DIGITS) {

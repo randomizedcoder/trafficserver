@@ -3022,6 +3022,18 @@ TSReturnCode TSHttpTxnCacheLookupUrlSet(TSHttpTxn txnp, TSMBuffer bufp, TSMLoc o
       @a buffer is non-null and too small.
  */
 TSReturnCode TSHttpTxnCacheKeyDigestGet(TSHttpTxn txnp, char *buffer, int *length);
+
+/** Get the millisecond age and freshness of the cached object the transaction looked up.
+
+    Valid from the cache lookup complete hook on.
+
+    @param txnp the transaction.
+    @param info receives the age, lifetime and stale windows.
+    @return @c TS_SUCCESS if the object has millisecond age, see
+      proxy.config.http.cache.fine_time. @c TS_ERROR otherwise, and then
+      the object's freshness is whatever whole seconds give.
+ */
+TSReturnCode TSHttpTxnCacheFineInfoGet(TSHttpTxn txnp, TSCacheFineInfo *info);
 TSReturnCode TSHttpTxnPrivateSessionSet(TSHttpTxn txnp, int private_session);
 const char  *TSHttpTxnCacheDiskPathGet(TSHttpTxn txnp, int *length);
 int          TSHttpTxnBackgroundFillStarted(TSHttpTxn txnp);

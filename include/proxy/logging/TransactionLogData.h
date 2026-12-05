@@ -184,6 +184,9 @@ public:
   // ===== Status plugin entry name =====
   std::string_view get_http_return_code_setter_name() const;
 
+  // ===== Cache fine time =====
+  std::string_view get_cache_fine_status() const;
+
   // ===== Proxy Protocol =====
   int              get_pp_version() const;
   sockaddr const  *get_pp_src_addr() const;

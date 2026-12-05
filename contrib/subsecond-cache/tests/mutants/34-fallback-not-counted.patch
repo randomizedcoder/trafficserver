@@ -1,0 +1,14 @@
+Only responses with millisecond freshness are counted; fallbacks and clock refusals are not.
+
+--- a/src/proxy/http/HttpTransactFine.cc
++++ b/src/proxy/http/HttpTransactFine.cc
+@@ -475,6 +475,9 @@
+ void
+ count(const State *s)
+ {
++  if (s->fine.status != Status::USED) {
++    return;
++  }
+   switch (s->fine.status) {
+   case Status::USED:
+     Metrics::Counter::increment(http_rsb.cache_fine_used);

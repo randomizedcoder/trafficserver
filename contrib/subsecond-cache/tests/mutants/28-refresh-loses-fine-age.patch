@@ -1,0 +1,13 @@
+The plugin stores its refreshed response as if it came straight from an origin.
+
+--- a/plugins/experimental/stale_response/stale_response.cc
++++ b/plugins/experimental/stale_response/stale_response.cc
+@@ -907,7 +907,7 @@
+       // already carries the age this proxy gave it, so the second pass has to take it as one from a cache
+       // that reports millisecond age, and the first pass has to report it.
+       if (TSMgmtInt fine_time = 0;
+-          TSHttpTxnConfigIntGet(txnp, TS_CONFIG_HTTP_CACHE_FINE_TIME, &fine_time) == TS_SUCCESS && fine_time != 0) {
++          TSHttpTxnConfigIntGet(txnp, TS_CONFIG_HTTP_CACHE_FINE_TIME, &fine_time) == TS_SUCCESS && fine_time > 2) {
+         TSReturnCode set = state->intercept_request ? TSHttpTxnConfigIntSet(txnp, TS_CONFIG_HTTP_CACHE_FINE_TIME, 2) :
+                                                       TSHttpTxnConfigIntSet(txnp, TS_CONFIG_HTTP_CACHE_FINE_AGE_HEADER, 1);
+

@@ -1,0 +1,13 @@
+A response whose age equals its lifetime is fresh.
+
+--- a/src/proxy/http/HttpCacheFine.cc
++++ b/src/proxy/http/HttpCacheFine.cc
+@@ -568,7 +568,7 @@
+   if (lifetime < 0) {
+     lifetime = 0;
+   }
+-  if (age < lifetime) {
++  if (age <= lifetime) {
+     result.fresh = true;
+     return result;
+   }

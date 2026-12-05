@@ -31,6 +31,7 @@
 #include "tscore/ink_platform.h"
 #include "iocore/hostdb/HostDB.h"
 #include "proxy/http/HttpConfig.h"
+#include "proxy/http/HttpCacheFine.h"
 #include "proxy/hdrs/HTTP.h"
 #include "iocore/cache/HttpTransactCache.h"
 #include "proxy/ControlMatcher.h"
@@ -787,6 +788,8 @@ public:
     ink_time_t client_request_time    = UNDEFINED_TIME; // internal
     ink_time_t request_sent_time      = UNDEFINED_TIME; // internal
     ink_time_t response_received_time = UNDEFINED_TIME; // internal
+
+    HttpCacheFine::TxnState fine;
 
     char via_string[MAX_VIA_INDICES + 1];
 
