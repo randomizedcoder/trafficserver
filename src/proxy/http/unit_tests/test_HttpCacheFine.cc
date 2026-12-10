@@ -694,6 +694,113 @@ TEST_CASE("fine: kept_age table has every kind", "[fine][age]")
   require_every_kind(kept_age_rows);
 }
 
+namespace
+{
+/** A response header with a Date, read the way the transaction reads one.
+ *
+ * Date is the origin's clock, which the cache does not share; a fine age built from response_time - Date would carry
+ * that skew. The fine age takes Age and Age-Ms from the header and the cache's own request and response times, so
+ * every row here but the inconsistent pair has the same age whatever the Date says.
+ */
+struct DateRow {
+  Kind                   kind;
+  const char            *description;
+  Mode                   mode;
+  std::vector<Field>     fields;   ///< Age and Age-Ms lines.
+  std::optional<int64_t> date_s;   ///< Date set from seconds since the epoch, as a cache would format it.
+  std::string_view       date_raw; ///< Date as text, for values the formatter cannot produce; used when not empty.
+  int64_t                response; ///< When the response arrived, in milliseconds since the epoch.
+  int64_t                residence;
+  std::optional<int64_t> expected;
+};
+
+constexpr int64_t T_S      = 1'780'000'000; ///< A second in 2026.
+constexpr int64_t T_MS     = T_S * 1000;
+constexpr int64_t DELAY_MS = 30; ///< From request sent to response received, in every row.
+constexpr int64_t HOUR_S   = 3600;
+
+const std::vector<Field> FROM_CACHE = {
+  {"Age",    "0"  },
+  {"Age-Ms", "100"}
+};
+
+// clang-format off
+const std::vector<DateRow> date_rows = {
+  {P, "Date equal to the response time",              Mode::TRUSTED, FROM_CACHE, T_S,          {}, T_MS,       45, 175},
+  {P, "Date an hour behind",                          Mode::TRUSTED, FROM_CACHE, T_S - HOUR_S, {}, T_MS,       45, 175},
+  {P, "Date an hour ahead",                           Mode::TRUSTED, FROM_CACHE, T_S + HOUR_S, {}, T_MS,       45, 175},
+  {P, "no Date",                                      Mode::TRUSTED, FROM_CACHE, NONE,         {}, T_MS,       45, 175},
+  {P, "from an origin with Date an hour behind: delay plus residence", Mode::ORIGIN, {}, T_S - HOUR_S, {}, T_MS, 45, 75},
+  {B, "Date truncated 999 ms below the response time", Mode::TRUSTED, FROM_CACHE, T_S,         {}, T_MS + 999, 45, 175},
+  {B, "Date 1 ms behind the response time",           Mode::TRUSTED, FROM_CACHE, T_S,          {}, T_MS + 1,   45, 175},
+  {C, "unparseable Date",                             Mode::TRUSTED, FROM_CACHE, NONE, "yesterday",          T_MS, 45, 175},
+  {C, "Date at the 1970 epoch",                       Mode::TRUSTED, FROM_CACHE, 0,            {}, T_MS,       45, 175},
+  {C, "Date in the year 9999",                        Mode::TRUSTED, FROM_CACHE, NONE,
+   "Fri, 31 Dec 9999 23:59:59 GMT", T_MS, 45, 175},
+  {N, "from a cache, Age 0 and Age-Ms 175, Date skewed: 175 plus the delay", Mode::TRUSTED,
+   {{"Age", "0"}, {"Age-Ms", "175"}}, T_S - HOUR_S, {}, T_MS, 0, 205},
+  {N, "inconsistent Age 1 and Age-Ms 175 with a correct Date: no fine age", Mode::TRUSTED,
+   {{"Age", "1"}, {"Age-Ms", "175"}}, T_S, {}, T_MS, 45, NONE},
+};
+// clang-format on
+
+/// The values of every line of @a name in @a hdr, as the transaction collects them for received_age.
+std::vector<std::string_view>
+field_lines(const HTTPHdr &hdr, std::string_view name)
+{
+  std::vector<std::string_view> lines;
+
+  for (const MIMEField *field = hdr.field_find(name); field != nullptr; field = field->m_next_dup) {
+    lines.push_back(field->value_get());
+  }
+  return lines;
+}
+} // namespace
+
+TEST_CASE("fine: age does not depend on Date", "[fine][age]")
+{
+  url_init();
+  mime_init();
+  http_init();
+
+  auto row = GENERATE(from_range(date_rows));
+
+  CAPTURE(row.description);
+
+  HTTPHdr        hdr;
+  ts::PostScript hdr_defer([&]() -> void { hdr.destroy(); });
+
+  hdr.create(HTTPType::RESPONSE);
+  for (const auto &f : row.fields) {
+    MIMEField *field = hdr.field_create(f.name);
+
+    hdr.field_value_set(field, f.value);
+    hdr.field_attach(field);
+  }
+  if (!row.date_raw.empty()) {
+    MIMEField *field = hdr.field_create(static_cast<std::string_view>(MIME_FIELD_DATE));
+
+    hdr.field_value_set(field, row.date_raw);
+    hdr.field_attach(field);
+  } else if (row.date_s) {
+    hdr.set_date(*row.date_s);
+    // The skew the row is about has to be in the header, or the row shows nothing.
+    REQUIRE(hdr.get_date() == *row.date_s);
+  }
+
+  auto age_value =
+    received_age(row.mode, field_lines(hdr, static_cast<std::string_view>(MIME_FIELD_AGE)), field_lines(hdr, "Age-Ms"sv));
+  auto age =
+    age_value ? current_age_ms(*age_value, row.response - DELAY_MS, row.response, row.response + row.residence, 1) : std::nullopt;
+
+  CHECK(age == row.expected);
+}
+
+TEST_CASE("fine: Date table has every kind", "[fine][age]")
+{
+  require_every_kind(date_rows);
+}
+
 // ---------------------------------------------------------------------------
 // U6 freshness
 // ---------------------------------------------------------------------------
@@ -981,6 +1088,121 @@ TEST_CASE("fine: age_fields", "[fine][age]")
 TEST_CASE("fine: age_fields table has every kind", "[fine][age]")
 {
   require_every_kind(age_fields_rows);
+}
+
+// ---------------------------------------------------------------------------
+// U9b fine age through a chain of caches
+// ---------------------------------------------------------------------------
+
+namespace
+{
+/** A fill through @c tiers caches, all missing, with the edge's request sent at time zero.
+ *
+ * Each cache sends its request upstream @c rtt_ms after the cache below it, and the shield's answer from the origin
+ * takes @c origin_ms. The whole round trip is put on the way out so that the times stay whole milliseconds; only the
+ * difference between a cache's request and response times counts. Every cache upstream of the edge holds the response
+ * for @c hold_ms before forwarding it, and the edge reads its age @c residence_ms after receipt.
+ */
+struct ChainRow {
+  Kind                   kind;
+  const char            *description;
+  int                    tiers;
+  int64_t                origin_ms;
+  int64_t                rtt_ms;
+  int64_t                hold_ms;
+  int64_t                residence_ms;
+  int64_t                lifetime_ms;
+  std::optional<int64_t> expected;       ///< Age at the edge; nothing when the edge has no fine age.
+  bool                   expected_fresh; ///< Whether that age is inside the lifetime.
+};
+
+// Each cache's request delay already holds every upstream cache's delay, so an upstream leg is counted once per tier
+// below it: with 30 ms to the origin and 10 ms between tiers the shield counts 30, the next 30 + 40 and the next
+// 70 + 50. The sum overstates the age; it never understates it.
+// clang-format off
+const std::vector<ChainRow> chain_rows = {
+  {P, "one cache, origin 30 ms",                                       1, 30,  10, 0, 0,  200, 30,   true},
+  {P, "two caches, 10 ms between them",                                2, 30,  10, 0, 0,  200, 70,   true},
+  {P, "three caches: each tier counts the delays above it again",      3, 30,  10, 0, 0,  200, 120,  true},
+  {B, "zero delays give age zero",                                     3, 0,   0,  0, 0,  200, 0,    true},
+  {B, "counted age equal to the lifetime is stale",                    3, 30,  10, 0, 80, 200, 200,  false},
+  {B, "one below the lifetime is fresh",                               3, 30,  10, 0, 79, 200, 199,  true},
+  {C, "no residence anywhere: the age is the sum of the nested delays", 4, 25, 6,  0, 0,  200, 136,  true},
+  {C, "each tier holds 5 ms: every hold reaches the edge",             3, 30,  10, 5, 5,  200, 150,  true},
+  {C, "an Age-Ms past a second is passed on with a consistent Age",    3, 600, 10, 0, 0,  2000, 1830, true},
+  {N, "five tiers: no hop's age is below the Age-Ms it received",      5, 1,   1,  0, 0,  200, 15,   true},
+  {N, "an age above the wire range leaves the next cache no fine age", 2, MAX_DELTA_MS + 1, 10, 0, 0, 200, NONE, false},
+};
+// clang-format on
+} // namespace
+
+TEST_CASE("fine: age through a chain of caches", "[fine][age]")
+{
+  auto row = GENERATE(from_range(chain_rows));
+
+  CAPTURE(row.description);
+
+  // What the cache upstream of the current one sent; the shield's upstream is the origin, which sends neither.
+  std::optional<AgeFields> upstream;
+  std::optional<int64_t>   edge_age;
+  int64_t                  delays   = 0;
+  int64_t                  answered = 0; ///< When the cache upstream of the current one sent its response.
+
+  for (int depth = row.tiers - 1; depth >= 0; --depth) {
+    bool    shield  = depth == row.tiers - 1;
+    int64_t request = depth * row.rtt_ms;
+    int64_t receipt = shield ? request + row.origin_ms : answered;
+    int64_t now     = receipt + (depth == 0 ? row.residence_ms : row.hold_ms);
+
+    std::string                   age_text;
+    std::string                   age_ms_text;
+    std::vector<std::string_view> age;
+    std::vector<std::string_view> age_ms;
+
+    if (upstream) {
+      age_text = std::to_string(upstream->age);
+      age.push_back(age_text);
+      if (upstream->age_ms) {
+        age_ms_text = std::to_string(*upstream->age_ms);
+        age_ms.push_back(age_ms_text);
+      }
+    }
+
+    auto age_value = received_age(shield ? Mode::ORIGIN : Mode::TRUSTED, age, age_ms);
+
+    if (!age_value) {
+      break;
+    }
+    if (upstream && upstream->age_ms) {
+      CHECK(*age_value == *upstream->age_ms);
+    }
+
+    auto age_now = current_age_ms(*age_value, request, receipt, now, 1);
+
+    REQUIRE(age_now.has_value());
+    // Monotonic: a hop never reports a response as younger than its upstream did.
+    CHECK(*age_now >= *age_value);
+    delays += receipt - request;
+    if (depth == 0) {
+      edge_age = age_now;
+    } else {
+      upstream = age_fields(*age_now);
+      answered = now;
+    }
+  }
+
+  CHECK(edge_age == row.expected);
+  if (edge_age) {
+    CHECK(freshness(*edge_age, row.lifetime_ms, 0, 0).fresh == row.expected_fresh);
+    if (row.hold_ms == 0 && row.residence_ms == 0) {
+      CHECK(*edge_age == delays);
+    }
+  }
+}
+
+TEST_CASE("fine: chain table has every kind", "[fine][age]")
+{
+  require_every_kind(chain_rows);
 }
 
 // ---------------------------------------------------------------------------

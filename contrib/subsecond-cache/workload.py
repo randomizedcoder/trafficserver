@@ -23,6 +23,12 @@ Only the two caches differ: here they are Traffic Server.
 
     workload.py demo|bench --ats <prefix> --baseline <prefix> --nginx <binary>
                 [--output <dir>] [--seconds N] [--players N] [--only <policy>]
+
+The dates mode is a test, not a measurement: it runs the players once for each
+row of DATE_ROWS, with the origin's Date field altered, and fails if the Date
+changed what the caches did.
+
+    workload.py dates --ats <prefix> --nginx <binary> [--output <dir>]
 """
 
 from __future__ import annotations
@@ -31,6 +37,10 @@ import argparse
 import concurrent.futures
 import contextlib
 import csv
+import datetime
+import email.utils
+import http.client
+import http.server
 import json
 import math
 import random
@@ -41,6 +51,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -68,6 +79,70 @@ COLLAPSE = {
     'proxy.config.http.cache.max_open_read_retries': 100,
     'proxy.config.http.cache.open_read_retry_time': 10,
 }
+# A fine age is made of intervals each cache measures itself, so the Date an origin sends must not
+# change it. Each row runs the players against an origin whose Date is altered as 'date' says: None
+# leaves it alone, ('offset', seconds) moves it, ('raw', text) replaces it and ('absent',) removes it.
+# 'expected' bounds what the players saw:
+#
+#   hit_ratio_min, hit_ratio_max   share of playlist reloads the edge answered from its cache
+#   age_ms_max                     largest Age-Ms on a playlist
+#   discovery_p95_max_ms           publication to discovery, 95th percentile
+#
+# A cache that aged a response by its Date would reuse nothing in the rows with an old Date, and
+# would label every playlist at least a second old.
+REUSED = dict(hit_ratio_min=0.5, age_ms_max=999, discovery_p95_max_ms=1500)
+DATE_ROWS = [
+    dict(
+        kind='positive',
+        policy='fine',
+        date=None,
+        description="the origin's own Date: the edge reuses the playlist",
+        expected=REUSED,
+    ),
+    dict(
+        kind='positive',
+        policy='fine',
+        date=('offset', -3600),
+        description='a Date an hour behind does not age the playlist',
+        expected=REUSED,
+    ),
+    dict(
+        kind='positive',
+        policy='fine',
+        date=('offset', 3600),
+        description='a Date an hour ahead does not extend reuse',
+        expected=REUSED,
+    ),
+    dict(
+        kind='boundary',
+        policy='fine',
+        date=('offset', -1),
+        description='a Date one second behind, five lifetimes, is still reused',
+        expected=REUSED,
+    ),
+    dict(
+        kind='corner',
+        policy='fine',
+        date=('raw', 'Thu, 01 Jan 1970 00:00:10 GMT'),
+        description='a Date in 1970 does not age the playlist',
+        expected=REUSED,
+    ),
+    dict(
+        kind='corner',
+        policy='fine',
+        date=('raw', 'yesterday'),
+        description='a Date that does not parse: reused as with one',
+        expected=REUSED,
+    ),
+    dict(kind='corner', policy='fine', date=('absent',), description='no Date: reused as with one', expected=REUSED),
+    dict(
+        kind='negative',
+        policy='zero',
+        date=('offset', 3600),
+        description='a Date an hour ahead does not make max-age=0 reusable',
+        expected=dict(hit_ratio_max=0.0, discovery_p95_max_ms=1500),
+    ),
+]
 LOG_FORMAT = '%<cqtq> %<ttms> %<cqup> %<pssc> %<crc> CFS %<{X-Player-Poll}cqh> %<{Age}psh> %<{Age-Ms}psh>'
 
 
@@ -188,7 +263,61 @@ def cache(
         server.stop()
 
 
-def player(number: int, url: str, start: float, stop: float, paced: bool, seed: int) -> tuple[list[tuple], int]:
+def altered_date(date: tuple, received: str) -> Optional[str]:
+    """The Date field value to send in place of the origin's, or None."""
+    if date[0] == 'absent':
+        return None
+    if date[0] == 'raw':
+        return date[1]
+    moved = email.utils.parsedate_to_datetime(received) + datetime.timedelta(seconds=date[1])
+    return email.utils.format_datetime(moved, usegmt=True)
+
+
+class DateShim(http.server.BaseHTTPRequestHandler):
+    """Forwards a GET to the origin and alters only the Date of the reply."""
+
+    protocol_version = 'HTTP/1.1'
+
+    def do_GET(self) -> None:
+        upstream = http.client.HTTPConnection('127.0.0.1', self.server.origin, timeout=5)
+        try:
+            upstream.request(
+                'GET', self.path, headers={name: value for name, value in self.headers.items() if name.lower() != 'connection'}
+            )
+            reply = upstream.getresponse()
+            body = reply.read()
+            fields = reply.getheaders()
+        finally:
+            upstream.close()
+        # Not send_response(), which would add a Date of its own.
+        self.send_response_only(reply.status)
+        for name, value in fields:
+            if name.lower() == 'date':
+                value = altered_date(self.server.date, value)
+            if value is not None and name.lower() != 'connection':
+                self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+@contextlib.contextmanager
+def date_shim(origin: int, date: tuple) -> Iterator[int]:
+    shim = http.server.ThreadingHTTPServer(('127.0.0.1', 0), DateShim)
+    shim.daemon_threads = True
+    shim.origin = origin
+    shim.date = date
+    threading.Thread(target=shim.serve_forever, daemon=True).start()
+    try:
+        yield shim.server_address[1]
+    finally:
+        shim.shutdown()
+        shim.server_close()
+
+
+def player(number: int, url: str, start: float, stop: float, paced: bool, seed: int) -> tuple[list[tuple], int, list[tuple]]:
     wait_until(start + random.Random(seed + number).random())
     last = None
     buffer = 0.0
@@ -206,6 +335,7 @@ def player(number: int, url: str, start: float, stop: float, paced: bool, seed: 
 
     poll = 0
     failed = 0
+    polls = []
     while CLOCK() < stop:
         sent = CLOCK()
         poll += 1
@@ -221,6 +351,7 @@ def player(number: int, url: str, start: float, stop: float, paced: bool, seed: 
             failed += 1
             continue
         discovered = CLOCK()
+        polls.append((status, age))
         if last is None:
             last = int(names[-3][:-3]) - 1
         fresh = [n for n in names if int(n[:-3]) > last]
@@ -248,7 +379,7 @@ def player(number: int, url: str, start: float, stop: float, paced: bool, seed: 
             events.append((number, seq, discovered, began, done, before, stall, missed, status, age, request_id))
             last = seq
         wait_until(sent + (1.0 if fresh else 0.5))
-    return events, failed
+    return events, failed, polls
 
 
 def percentile(values: list[float], fraction: float) -> Optional[float]:
@@ -256,11 +387,19 @@ def percentile(values: list[float], fraction: float) -> Optional[float]:
 
 
 def run(
-    args: argparse.Namespace, media: Path, out: Path, policy: str, paced: bool, loaded: bool, rep: int, mixed: bool = False
-) -> None:
+    args: argparse.Namespace,
+    media: Path,
+    out: Path,
+    policy: str,
+    paced: bool,
+    loaded: bool,
+    rep: int,
+    mixed: bool = False,
+    date: Optional[tuple] = None,
+) -> dict:
     if (out / 'summary.json').exists():
         # Keep completed runs so an interrupted benchmark can resume.
-        return
+        return json.loads((out / 'summary.json').read_text())
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     root = out / 'media'
@@ -286,6 +425,8 @@ def run(
             origin_port = origin('origin', 'max-age=1, max-age-ms=200', 'add_header Age 0; add_header Age-Ms 175;')
         else:
             origin_port = origin('origin', POLICIES[policy])
+        if date is not None:
+            origin_port = stack.enter_context(date_shim(origin_port, date))
 
         fine = policy in FINE_POLICIES and not mixed
         stale = policy in STALE_POLICIES and not mixed
@@ -324,8 +465,9 @@ def run(
                 wait_until(start + i)
                 published[i + 6] = publish(root, media, i + 6)
             results = [future.result() for future in futures]
-            events = [event for found, _ in results for event in found]
-            failed = sum(count for _, count in results)
+            events = [event for found, _, _ in results for event in found]
+            failed = sum(count for _, count, _ in results)
+            polls = [poll for _, _, seen in results for poll in seen]
         if loaded and load.wait(timeout=10):
             raise RuntimeError('wrk failed; see wrk.txt')
 
@@ -367,6 +509,10 @@ def run(
         missed=sum(e[7] for e in selected),
         failed_playlist_requests=failed,
         origin_playlist_gets_per_segment=origin_gets / args.seconds,
+        playlist_reloads=len(polls),
+        edge_hit_ratio=sum(s == 'hit-fresh' for s, _ in polls) / len(polls),
+        age_ms_max=max((int(a) for _, a in polls if a), default=None),
+        age_ms_missing=sum(not a for _, a in polls),
     )
     if loaded:
         report = (out / 'wrk.txt').read_text()
@@ -393,6 +539,39 @@ def run(
     for cache_dir in out.glob('*/var/cache'):
         shutil.rmtree(cache_dir, ignore_errors=True)
     print(json.dumps(stats), flush=True)
+    return stats
+
+
+def check_dates(args: argparse.Namespace, media: Path, root: Path) -> int:
+    """Run every row of DATE_ROWS; return the number that failed."""
+    failures = 0
+    for number, row in enumerate(DATE_ROWS):
+        stats = run(args, media, root / f'dates-{number}', row['policy'], False, False, 0, date=row['date'])
+        expected = row['expected']
+        wrong = []
+        if stats['failed_playlist_requests']:
+            wrong.append(f"{stats['failed_playlist_requests']} reloads failed")
+        if stats['edge_hit_ratio'] < expected.get('hit_ratio_min', 0):
+            wrong.append(f"hit ratio {stats['edge_hit_ratio']:.2f}")
+        if stats['edge_hit_ratio'] > expected.get('hit_ratio_max', 1):
+            wrong.append(f"hit ratio {stats['edge_hit_ratio']:.2f}")
+        if 'age_ms_max' in expected:
+            if stats['age_ms_missing']:
+                wrong.append(f"{stats['age_ms_missing']} reloads without Age-Ms")
+            elif stats['age_ms_max'] > expected['age_ms_max']:
+                wrong.append(f"Age-Ms {stats['age_ms_max']}")
+        if stats['discovery_p95_ms'] > expected['discovery_p95_max_ms']:
+            wrong.append(f"discovery p95 {stats['discovery_p95_ms']:.0f} ms")
+        failures += bool(wrong)
+        print(
+            f"{'FAIL' if wrong else 'ok'} - {row['kind']}: {row['description']}"
+            f" (expected {expected}; hit ratio {stats['edge_hit_ratio']:.2f},"
+            f" largest Age-Ms {stats['age_ms_max']}, discovery p95 {stats['discovery_p95_ms']:.0f} ms)"
+            + (': ' + ', '.join(wrong) if wrong else ''),
+            flush=True,
+        )
+    print(f'{len(DATE_ROWS) - failures} of {len(DATE_ROWS)} rows passed')
+    return failures
 
 
 def compare(root: Path) -> None:
@@ -423,9 +602,9 @@ def compare(root: Path) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('mode', choices=['demo', 'bench'])
+    p.add_argument('mode', choices=['demo', 'bench', 'dates'])
     p.add_argument('--ats', required=True, type=Path, help='install prefix of the build under test')
-    p.add_argument('--baseline', required=True, type=Path, help='install prefix of an unmodified build')
+    p.add_argument('--baseline', type=Path, help='install prefix of an unmodified build; not used by dates')
     p.add_argument('--nginx', required=True, help='nginx binary for the origin')
     p.add_argument('--output', type=Path)
     p.add_argument('--seconds', type=int)
@@ -438,6 +617,8 @@ def main() -> None:
     args.warmup = 10 if bench else 2
     if args.seconds < 1 or args.players < 1:
         p.error('seconds and players must be positive')
+    if args.mode != 'dates' and not args.baseline:
+        p.error('--baseline is required')
     root = (args.output or Path(tempfile.mkdtemp(prefix='ats-hls-'))).resolve()
     root.mkdir(exist_ok=True)
     print(f'Results: {root}', flush=True)
@@ -445,6 +626,8 @@ def main() -> None:
     if not media.exists():
         media.mkdir()
         encode(media, 6 + args.seconds + args.warmup)
+    if args.mode == 'dates':
+        sys.exit(1 if check_dates(args, media, root) else 0)
     policies = [policy for policy in POLICIES if not args.only or policy in args.only]
     for rep in range(3 if bench else 1):
         for paced in [False, True] if bench else [False]:

@@ -1,0 +1,13 @@
+The Age-Ms received from upstream is left out of the current age.
+
+--- a/src/proxy/http/HttpCacheFine.cc
++++ b/src/proxy/http/HttpCacheFine.cc
+@@ -551,7 +551,7 @@
+
+   int64_t response_delay = subtract_saturating(response, request);
+   int64_t resident_time  = subtract_saturating(now, response);
+-  int64_t age            = add_saturating(add_saturating(age_value, response_delay), resident_time);
++  int64_t age            = add_saturating(response_delay, resident_time);
+
+   // Up, so that a coarse clock never makes a response look younger than it is.
+   if (int64_t remainder = age % resolution; remainder != 0) {

@@ -124,12 +124,56 @@ builds a scratch copy, checks that every suite passes, then applies each
 patch in `tests/mutants/` in turn and requires at least one row to fail.
 The working tree is not patched.
 
+### Fine age with Date and through chains
+
+Added 9 December 2026. The fine age never uses `Date`, and through a chain
+each cache counts its whole request delay, which holds the delays of every
+cache above it: 30 ms to the origin and 10 ms between tiers give 30, 70 and
+120. The sum can overstate the age, never understate it.
+
+| Table | Where | Positive | Negative | Boundary | Corner |
+|---|---|---|---|---|---|
+| Age does not depend on `Date` | `test_HttpCacheFine.cc`, `date_rows` | 5 | 2 | 2 | 3 |
+| Age through a chain of caches | `test_HttpCacheFine.cc`, `chain_rows` | 3 | 2 | 3 | 3 |
+| Origin delay, `Date` skew and a legacy cache, on real servers | `integration.py`, group `trusted` | 4 | 1 | 3 | 4 |
+
+`date_rows` shows that the functions which calculate the age take no
+`Date`; it cannot fail if the transaction were to read one. The integration
+rows cover that: a `Date` an hour behind, one truncated by 850 ms or more,
+one in 1970, one that does not parse and none at all.
+
+`workload.py dates` runs the scripted HLS players as a test. Each row of
+its `DATE_ROWS` table alters the origin's `Date`: an hour behind, an hour
+ahead, one second behind, in 1970, not parseable, absent. With `max-age=0,
+max-age-ms=200` the edge has to answer at least half of the playlist
+reloads from its cache, no playlist may carry an `Age-Ms` of a second or
+more, and players have to find a new segment within 1500 ms at the 95th
+percentile. One negative row checks that a `Date` an hour ahead does not
+make `max-age=0` reusable. It takes about 80 seconds and needs no baseline
+build. All 8 rows pass; with patch 49 applied, 7 fail, including the row
+with the origin's own `Date`, where the edge answered 25% of reloads from
+its cache instead of 79%. It is not part of `mutants.sh`.
+
+The integration rows only bound ages from below and reuse from above, so a
+loaded host cannot fail them. The legacy cache runs on a third server. The
+draft requires that such a path is not treated as a fine-age source; the
+negative row gives the edge `fine_time` 1 for it, which refuses a fine age
+whenever `Age` is present and removes `Age-Ms`. The corner row shows the
+limit below.
+
 ## Mutants
 
 Numbers 1 to 19 are those of the nginx prototype, so the two lists can be
 compared. Numbers from 20 are this implementation's own and do not match the
 nginx patches with those numbers. 35 to 45 are the jitter mutants and 46
 to 48 those for the age on a 304.
+
+Mutants 49 and 50, 9 December 2026:
+
+| Mutant | Caught by |
+|---|---|
+| 49, fine age is the larger of the apparent age from `Date` and the corrected age | 9 and 12 integration rows in two full runs. In three further runs of the `trusted` group, "a Date an hour behind", "a Date truncated by 850 ms or more" and "a Date in 1970" failed every time; other rows fail by chance, because a whole second `Date` adds up to 999 ms of apparent age. "a Date an hour ahead" cannot catch it by construction: the apparent age is then negative and the larger is the corrected age. The unit tables cannot either, since `Date` is not an input to the functions they call |
+| 50, the received `Age-Ms` is left out of the sum | 26 unit rows: 10 of the 12 `Date` rows, 8 of the 11 chain rows (every row with two or more caches and a non-zero delay) and the `received_age`, `current_age_ms` and `kept_age` rows that carry an age |
 
 Not applicable here:
 
@@ -152,6 +196,7 @@ They need `nginx`, `wrk` and `ffmpeg` on the path.
 |---|---|
 | `workload.py demo` | One short run of each policy: HLS players behind a shield and an edge, time from a segment's publication to its discovery |
 | `workload.py bench` | The same, repeated, paced and unpaced, idle and loaded |
+| `workload.py dates` | A test, not a measurement: the same players, with the origin's `Date` altered in each row of `DATE_ROWS` |
 | `layers.py` | Staleness of responses leaving the last of a chain of caches, `max-age=1` against `max-age=0, max-age-ms=100` |
 | `fanout.py` | How many of a set of edge caches refresh one object within the same few milliseconds, with and without jitter at the sender |
 
@@ -177,6 +222,16 @@ arriving during a refresh wait for it instead of each going to the origin;
 wraps the scripts as `nix run` apps.
 
 ## Known limits
+
+- A cache with fine time off forwards the `Age-Ms` it received unchanged.
+  An edge that trusts a path through it takes that value while the legacy
+  cache's whole second `Age` is still 0, so up to a second held there is
+  not counted; once `Age` reaches 1 the pair disagrees and is refused. The
+  corner row "edge wrongly trusts a path with a legacy cache" shows this.
+  Such a path is not a fine-age source. `fine_time` 1 refuses a fine age
+  on it whenever the legacy cache sends `Age`; an unmodified Traffic Server
+  sends a 304 without `Age`, so use `fine_time` 0 and remove `Age-Ms` where
+  a 304 can come from such a cache.
 
 - With millisecond freshness the plugin's default and forced windows
   (`--stale-while-revalidate-default` and the like) are not applied; the

@@ -62,6 +62,7 @@
             # The tests directory travels with the scripts: they import the server helper from it.
             demo = app (script "demo" "${./.}/workload.py" "demo ${common} ${origin}");
             bench = app (script "bench" "${./.}/workload.py" "bench ${common} ${origin}");
+            dates = app (script "dates" "${./.}/workload.py" "dates ${common} ${origin}");
             layers = app (script "layers" "${./.}/layers.py" "--ats ${patched} ${origin}");
             integration = app (script "integration" "${./.}/tests/integration.py" common);
           };
