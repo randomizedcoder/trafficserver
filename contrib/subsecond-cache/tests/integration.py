@@ -70,6 +70,11 @@ class Reply:
     headers: tuple[tuple[str, str], ...] = ()
     delay_ms: int = 0
     etag: Optional[str] = '"v1"'
+    # Seconds added to the origin's clock for its Date, so that the origin can disagree with the caches; None sends no
+    # Date at all.
+    date_offset_s: Optional[int] = 0
+    # A Date sent as this text, for values that are not a time the formatter can produce.
+    date_raw: Optional[str] = None
 
 
 @dataclasses.dataclass
@@ -105,7 +110,14 @@ class Origin:
                 if reply.delay_ms:
                     time.sleep(reply.delay_ms / 1000)
                 body = b'' if reply.status == 304 else f'n={number}'.encode()
-                self.send_response(reply.status)
+                # send_response would add a Date from the true clock.
+                self.log_request(reply.status)
+                self.send_response_only(reply.status)
+                self.send_header('Server', self.version_string())
+                if reply.date_raw is not None:
+                    self.send_header('Date', reply.date_raw)
+                elif reply.date_offset_s is not None:
+                    self.send_header('Date', self.date_time_string(time.time() + reply.date_offset_s))
                 if reply.cc is not None:
                     self.send_header('Cache-Control', reply.cc)
                 if reply.etag is not None:
@@ -380,6 +392,9 @@ class Get:
 @dataclasses.dataclass
 class Wait:
     ms: int
+    # Then wait until this many ms into a second of the wall clock, so that a whole second Date sent next is at least
+    # that far behind. Waiting in the test and not at the origin keeps the wait out of the request delay.
+    into_second_ms: int = 0
 
 
 @dataclasses.dataclass
@@ -404,6 +419,7 @@ class Expect:
     conditional: Optional[bool] = None  # whether the last origin request was a validation
     cc: Optional[dict[str, Field]] = None  # arguments of Cache-Control directives, by name
     cc_is: Optional[str] = None  # the whole Cache-Control field
+    hit: Optional[bool] = None  # whether the server answered from its cache without asking upstream, by the logged crc
 
 
 @dataclasses.dataclass
@@ -464,7 +480,7 @@ class Runner:
         self.servers = servers
         self.sequence = 0
         self.lock = threading.Lock()
-        self.logged: dict[str, tuple[str, str, Result]] = {}
+        self.logged: dict[str, tuple[Expect, str, Result]] = {}
 
     def next_id(self) -> int:
         with self.lock:
@@ -518,9 +534,9 @@ class Runner:
             conditional = 'if-none-match' in last or 'if-modified-since' in last
             if conditional != expect.conditional:
                 failures.append(f'{where}: last origin request conditional={conditional}, expected {expect.conditional}')
-        if expect.cfs is not None:
+        if expect.cfs is not None or expect.hit is not None:
             with self.lock:
-                self.logged[f'{server}:{request_id}'] = (expect.cfs, where, result)
+                self.logged[f'{server}:{request_id}'] = (expect, where, result)
 
     def run(self, group: str, index: int, row: Row, attempt: int) -> Result:
         result = Result(row, group, [], attempt)
@@ -533,6 +549,8 @@ class Runner:
             for step in row.steps:
                 if isinstance(step, Wait):
                     time.sleep(step.ms / 1000)
+                    while time.time() % 1 * 1000 < step.into_second_ms:
+                        time.sleep(0.005)
                     continue
                 number += 1
                 expect = next(expected)
@@ -550,22 +568,26 @@ class Runner:
         return result
 
     def check_logs(self) -> None:
-        """Compare the logged cfs of every request that expected one. The log is written a second or so late."""
+        """Compare the logged crc and cfs of every request that expected one. The log is written a second or so late."""
         deadline = time.monotonic() + 15
-        seen: dict[str, str] = {}
+        seen: dict[str, tuple[str, str]] = {}
         while time.monotonic() < deadline:
             for name, server in self.servers.items():
                 for line in server.log_lines():
                     parts = line.split()
                     if len(parts) == 4:
-                        seen[f'{name}:{parts[0]}'] = parts[3]
+                        seen[f'{name}:{parts[0]}'] = (parts[2], parts[3])
             if all(key in seen for key in self.logged):
                 break
             time.sleep(0.5)
-        for key, (wanted, where, result) in self.logged.items():
-            got = seen.get(key)
-            if got != wanted:
-                result.failures.append(f'{where}: cfs is {got!r}, expected {wanted!r}')
+        for key, (expect, where, result) in self.logged.items():
+            crc, cfs = seen.get(key, (None, None))
+            if expect.cfs is not None and cfs != expect.cfs:
+                result.failures.append(f'{where}: cfs is {cfs!r}, expected {expect.cfs!r}')
+            # A refresh hit asked upstream; only these were answered from the cache alone.
+            hit = crc in ('TCP_HIT', 'TCP_MEM_HIT')
+            if expect.hit is not None and (crc is None or hit != expect.hit):
+                result.failures.append(f'{where}: crc is {crc!r}, expected {"a hit" if expect.hit else "not a hit"}')
         self.logged.clear()
 
 
@@ -839,6 +861,115 @@ GROUPS: dict[str, list[Row]] = {
             origin=[Reply(cc='max-age=60, max-age-ms=30000')],
             steps=[Get('age'), Wait(100), Get('chain-origin', server='edge')],
             expected=[served(1), served(1, age_ms=ABSENT, cfs='fallback:age')],
+        ),
+        # Through a chain each cache counts its whole request delay, which holds the delays of the caches above it.
+        # A loaded host only adds time, so these rows bound the age from below and the reuse from above.
+        Row(
+            P,
+            'the shield counts the time the origin took to answer',
+            origin=[Reply(cc=SLOW, delay_ms=100)],
+            steps=[Get('age')],
+            expected=[served(1, age='0', age_ms=(100, 199), cfs='used')],
+        ),
+        Row(
+            P,
+            'the edge counts the shield\'s age and its own delay, which holds the origin\'s again',
+            origin=[Reply(cc=SLOW, delay_ms=100, etag=None)],
+            steps=[Get('chain', server='edge')],
+            expected=[served(1, age_ms=(200, 4999), cfs='used')],
+        ),
+        Row(
+            P,
+            'a Date an hour behind does not age the response: the edge reuses it inside its lifetime',
+            origin=[Reply(cc='max-age=0, max-age-ms=500', etag=None, date_offset_s=-3600)],
+            steps=[Get('chain', server='edge'), Wait(100), Get('chain', server='edge')],
+            expected=[served(1, cfs='used'), served(1, age_ms=(100, 499), hit=True, origin=1)],
+        ),
+        Row(
+            P,
+            'a Date an hour ahead does not make the response younger: the edge reuses it inside its lifetime',
+            origin=[Reply(cc='max-age=0, max-age-ms=500', etag=None, date_offset_s=3600)],
+            steps=[Get('chain', server='edge'), Wait(100), Get('chain', server='edge')],
+            expected=[served(1, cfs='used'), served(1, age_ms=(100, 499), hit=True, origin=1)],
+        ),
+        Row(
+            B,
+            'an edge age of 200 ms or more leaves less than 100 ms of a 300 ms lifetime: reused, then not',
+            origin=[Reply(cc='max-age=0, max-age-ms=300', delay_ms=100, etag=None)],
+            steps=[Get('chain', server='edge'), Get('chain', server='edge'), Wait(150), Get('chain', server='edge')],
+            expected=[
+                served(1, age_ms=(200, 4999), hit=False),
+                served(1, age_ms=(200, 299), hit=True, origin=1),
+                Expect(hit=False),
+            ],
+        ),
+        Row(
+            B,
+            'a lifetime shorter than the age the edge counts: the edge forwards the next request',
+            # The shield's own age is about 100 ms, inside the lifetime, so it stores and may reuse the response.
+            origin=[Reply(cc='max-age=0, max-age-ms=150', delay_ms=100, etag=None)],
+            steps=[Get('chain', server='edge'), Get('chain', server='edge')],
+            expected=[served(1, age_ms=(200, 4999), hit=False), Expect(hit=False)],
+            timing=False,
+        ),
+        Row(
+            N,
+            'an edge whose path has a cache with fine time off takes no fine age from it, applies the base and drops Age-Ms',
+            # Configured as for an origin, the edge refuses any received Age-Ms, so the legacy cache cannot pass on a
+            # stale one.
+            origin=[Reply(cc='max-age=60, max-age-ms=200', etag=None)],
+            steps=[Get('chain-legacy', server='edge'), Wait(300), Get('chain-legacy', server='edge')],
+            expected=[
+                served(1, age_ms=ABSENT, cfs='fallback:age'),
+                served(1, age_ms=ABSENT, hit=True, origin=1),
+            ],
+        ),
+        Row(
+            C,
+            'edge wrongly trusts a path with a legacy cache: time held there within the first second is hidden',
+            # The legacy cache forwards the shield's Age-Ms unchanged. While its own whole second Age is still 0 the
+            # pair is consistent, so the edge takes it and misses whatever time the legacy cache held the response.
+            # Once that Age reaches 1 the pair disagrees and the edge falls back to the base. A known limit of mixed
+            # paths, not a fault of the edge.
+            origin=[Reply(cc='max-age=60, max-age-ms=200', etag=None)],
+            steps=[
+                Get('chain-legacy-trusted', server='edge'),
+                Wait(1500),
+                Get('chain-legacy-trusted', server='edge'),
+            ],
+            expected=[
+                served(1, age='0', age_ms=(0, 999), cfs='used'),
+                served(1, age=(1, 59), age_ms=ABSENT, cfs='fallback:age', origin=1),
+            ],
+        ),
+        Row(
+            B,
+            'a Date truncated by 850 ms or more does not age the response: the edge reuses it inside its lifetime',
+            # An age taken from this Date would be past the 500 ms lifetime on arrival.
+            origin=[Reply(cc='max-age=0, max-age-ms=500', etag=None)],
+            steps=[Wait(0, into_second_ms=850), Get('chain', server='edge'), Get('chain', server='edge')],
+            expected=[served(1, cfs='used'), served(1, age_ms=(0, 499), hit=True, origin=1)],
+        ),
+        Row(
+            C,
+            'a Date in 1970 does not age the response: the edge reuses it inside its lifetime',
+            origin=[Reply(cc='max-age=0, max-age-ms=500', etag=None, date_raw='Thu, 01 Jan 1970 00:00:10 GMT')],
+            steps=[Get('chain', server='edge'), Get('chain', server='edge')],
+            expected=[served(1, cfs='used'), served(1, age_ms=(0, 499), hit=True, origin=1)],
+        ),
+        Row(
+            C,
+            'a Date that does not parse: the fine age is counted as with one',
+            origin=[Reply(cc='max-age=0, max-age-ms=500', etag=None, date_raw='yesterday')],
+            steps=[Get('chain', server='edge'), Get('chain', server='edge')],
+            expected=[served(1, cfs='used'), served(1, age_ms=(0, 499), hit=True, origin=1)],
+        ),
+        Row(
+            C,
+            'an origin that sends no Date: the fine age is counted as with one',
+            origin=[Reply(cc=FINE, date_offset_s=None)],
+            steps=[Get('age'), Wait(100), Get('age')],
+            expected=[served(1, age_ms=(0, 399), cfs='used'), served(1, age_ms=(100, 399), hit=True, origin=1)],
         ),
     ],
     'validation': [
@@ -1344,11 +1475,21 @@ def stale_rules() -> list[Rule]:
     ]
 
 
-def edge_rules(shield: int) -> list[Rule]:
+def mid_rules(shield: int) -> list[Rule]:
+    # A cache with fine time off between the edge and the shield's fine rule.
+    return [Rule('mid-off', {}, to='age', upstream=shield)]
+
+
+def edge_rules(shield: int, mid: int) -> list[Rule]:
     return [
         Rule('chain', {FINE_TIME: 2, AGE_HEADER: 1}, to='age', upstream=shield),
         Rule('chain-off', {}, to='age', upstream=shield),
         Rule('chain-origin', {FINE_TIME: 1, AGE_HEADER: 1}, to='age', upstream=shield),
+        # A path through a cache with fine time off is not a fine-age source. Mode 1 refuses a fine age whenever Age is
+        # present, which a cache sends, and removes Age-Ms.
+        Rule('chain-legacy', {FINE_TIME: 1, AGE_HEADER: 1}, to='mid-off', upstream=mid),
+        # The same path wrongly trusted.
+        Rule('chain-legacy-trusted', {FINE_TIME: 2, AGE_HEADER: 1}, to='mid-off', upstream=mid),
         # The shield lowers the lifetime it sends by up to half, so the edge validates while the shield's copy is fresh.
         Rule('chain-jitter', {FINE_TIME: 2, AGE_HEADER: 1}, to='jitter-half', upstream=shield),
     ]
@@ -2043,8 +2184,11 @@ def main() -> int:
     groups = {name: rows for name, rows in GROUPS.items() if not arguments.group or name in arguments.group}
     origin = Origin()
     main_server = Ats(arguments.ats, workdir / 'main', origin.port, main_rules() + stale_rules(), COMMON_RECORDS, arguments.debug)
-    edge_server = Ats(arguments.ats, workdir / 'edge', origin.port, edge_rules(main_server.port), COMMON_RECORDS, arguments.debug)
-    servers = {'main': main_server, 'edge': edge_server}
+    mid_server = Ats(arguments.ats, workdir / 'mid', origin.port, mid_rules(main_server.port), COMMON_RECORDS, arguments.debug)
+    edge_server = Ats(
+        arguments.ats, workdir / 'edge', origin.port, edge_rules(main_server.port, mid_server.port), COMMON_RECORDS, arguments.debug
+    )
+    servers = {'main': main_server, 'mid': mid_server, 'edge': edge_server}
     failed = 0
 
     try:
