@@ -1,0 +1,13 @@
+The configured percentage is not the one applied.
+
+--- a/src/proxy/http/HttpTransactFine.cc
++++ b/src/proxy/http/HttpTransactFine.cc
+@@ -488,7 +488,7 @@
+        field            = field->m_next_dup) {
+     size_t len = 0;
+
+-    if (HttpCacheFine::jitter_line(field->value_get(), age, percent, both, draw, line, sizeof(line), len)) {
++    if (HttpCacheFine::jitter_line(field->value_get(), age, 10, both, draw, line, sizeof(line), len)) {
+       outgoing->field_value_set(field, std::string_view{line, len});
+       changed = true;
+     }

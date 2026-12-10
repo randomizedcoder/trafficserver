@@ -201,9 +201,10 @@ cfs   Proxy Cache    Cache fine status. Whether millisecond freshness applied to
                      200 (``fallback:policy``), companion unpaired, repeated
                      or malformed (``fallback:companion``), ``Age`` and
                      ``Age-Ms`` missing or inconsistent (``fallback:age``),
-                     received age too large (``fallback:range``), or a cached
+                     received age too large (``fallback:range``), a cached
                      object refused because its elapsed time could not be
-                     accounted for (``clock``).
+                     accounted for (``clock``), or a 304 from a cache without
+                     a usable age, so the stored age was kept (``kept``).
 ===== ============== ==========================================================
 
 .. _admin-logging-fields-txn:

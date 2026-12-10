@@ -298,6 +298,8 @@ register_stat_callbacks()
   http_rsb.cache_fine_fallback_companion     = Metrics::Counter::createPtr("proxy.process.http.cache.fine.fallback_companion");
   http_rsb.cache_fine_fallback_policy        = Metrics::Counter::createPtr("proxy.process.http.cache.fine.fallback_policy");
   http_rsb.cache_fine_fallback_range         = Metrics::Counter::createPtr("proxy.process.http.cache.fine.fallback_range");
+  http_rsb.cache_fine_kept                   = Metrics::Counter::createPtr("proxy.process.http.cache.fine.kept");
+  http_rsb.cache_fine_jittered               = Metrics::Counter::createPtr("proxy.process.http.cache.fine.jittered");
   http_rsb.cache_fine_used                   = Metrics::Counter::createPtr("proxy.process.http.cache.fine.used");
   http_rsb.cache_open_read_end_time          = Metrics::Counter::createPtr("proxy.process.http.milestone.cache_open_read_end");
   http_rsb.cache_open_write_adjust_thread    = Metrics::Counter::createPtr("proxy.process.http.cache.open_write.adjust_thread");
@@ -1169,6 +1171,8 @@ HttpConfig::startup()
   HttpEstablishStaticConfigByte(c.oride.cache_fine_time, "proxy.config.http.cache.fine_time");
   HttpEstablishStaticConfigByte(c.oride.cache_fine_age_header, "proxy.config.http.cache.fine_age_header");
   HttpEstablishStaticConfigByte(c.oride.cache_fine_request, "proxy.config.http.cache.fine_request");
+  HttpEstablishStaticConfigByte(c.oride.cache_fine_jitter, "proxy.config.http.cache.fine_jitter");
+  HttpEstablishStaticConfigByte(c.oride.cache_fine_jitter_both, "proxy.config.http.cache.fine_jitter_both");
   HttpEstablishStaticConfigByte(c.oride.cache_required_headers, "proxy.config.http.cache.required_headers");
   HttpEstablishStaticConfigByte(c.oride.cache_range_lookup, "proxy.config.http.cache.range.lookup");
   HttpEstablishStaticConfigByte(c.oride.cache_range_write, "proxy.config.http.cache.range.write");
@@ -1527,6 +1531,8 @@ HttpConfig::reconfigure()
   params->oride.cache_fine_time          = m_master.oride.cache_fine_time;
   params->oride.cache_fine_age_header    = m_master.oride.cache_fine_age_header;
   params->oride.cache_fine_request       = m_master.oride.cache_fine_request;
+  params->oride.cache_fine_jitter        = m_master.oride.cache_fine_jitter;
+  params->oride.cache_fine_jitter_both   = m_master.oride.cache_fine_jitter_both;
   params->max_post_size                  = m_master.max_post_size;
   params->max_payload_iobuf_index        = m_master.max_payload_iobuf_index;
   params->max_msg_iobuf_index            = m_master.max_msg_iobuf_index;

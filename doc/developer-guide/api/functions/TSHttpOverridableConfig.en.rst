@@ -206,6 +206,8 @@ TSOverridableConfigKey Value                                               Confi
 :enumerator:`TS_CONFIG_HTTP_CACHE_FINE_TIME`                             :ts:cv:`proxy.config.http.cache.fine_time`
 :enumerator:`TS_CONFIG_HTTP_CACHE_FINE_AGE_HEADER`                       :ts:cv:`proxy.config.http.cache.fine_age_header`
 :enumerator:`TS_CONFIG_HTTP_CACHE_FINE_REQUEST`                          :ts:cv:`proxy.config.http.cache.fine_request`
+:enumerator:`TS_CONFIG_HTTP_CACHE_FINE_JITTER`                           :ts:cv:`proxy.config.http.cache.fine_jitter`
+:enumerator:`TS_CONFIG_HTTP_CACHE_FINE_JITTER_BOTH`                      :ts:cv:`proxy.config.http.cache.fine_jitter_both`
 :enumerator:`TS_CONFIG_HTTP_REJECT_HEAD_WITH_CONTENT`                    :ts:cv:`proxy.config.http.reject_head_with_content`
 ======================================================================== ====================================================================
 

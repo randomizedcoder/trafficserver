@@ -145,6 +145,8 @@ records:
       cache_responses_to_cookies: 1
       cache_urls_that_look_dynamic: 1
       fine_age_header: 0
+      fine_jitter: 0
+      fine_jitter_both: 0
       fine_request: 0
       fine_time: 0
       generation: -1

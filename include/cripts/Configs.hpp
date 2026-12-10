@@ -81,6 +81,8 @@ private:
         cripts::IntConfig   cache_responses_to_cookies{"proxy.config.http.cache.cache_responses_to_cookies"};
         cripts::IntConfig   cache_urls_that_look_dynamic{"proxy.config.http.cache.cache_urls_that_look_dynamic"};
         cripts::IntConfig   fine_age_header{"proxy.config.http.cache.fine_age_header"};
+        cripts::IntConfig   fine_jitter{"proxy.config.http.cache.fine_jitter"};
+        cripts::IntConfig   fine_jitter_both{"proxy.config.http.cache.fine_jitter_both"};
         cripts::IntConfig   fine_request{"proxy.config.http.cache.fine_request"};
         cripts::IntConfig   fine_time{"proxy.config.http.cache.fine_time"};
         cripts::IntConfig   generation{"proxy.config.http.cache.generation"};

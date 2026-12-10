@@ -1,0 +1,12 @@
+A 304 answered from a stored response carries no age, so its recipient takes the response as new.
+
+--- a/src/proxy/http/HttpTransact.cc
++++ b/src/proxy/http/HttpTransact.cc
+@@ -8572,7 +8572,6 @@
+             }
+           }
+         }
+-        HttpTransactFine::set_not_modified_age(s, base_response, outgoing_response);
+         // A 304 renews the recipient's copy, so one sent unvaried would bring the recipients back into step.
+         HttpTransactFine::jitter_cache_control(s, outgoing_response);
+         break;

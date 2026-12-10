@@ -8519,6 +8519,7 @@ HttpTransact::build_response(State *s, HTTPHdr *base_response, HTTPHdr *outgoing
                                                                      s->current.now, base_response, outgoing_response);
       }
       HttpTransactFine::set_age_fields(s, outgoing_response, s->txn_conf->insert_age_in_response != 0);
+      HttpTransactFine::jitter_cache_control(s, outgoing_response);
 
       // Note: We need to handle the "Content-Length" header first here
       //  since handle_content_length_header()
@@ -8571,6 +8572,9 @@ HttpTransact::build_response(State *s, HTTPHdr *base_response, HTTPHdr *outgoing
             }
           }
         }
+        HttpTransactFine::set_not_modified_age(s, base_response, outgoing_response);
+        // A 304 renews the recipient's copy, so one sent unvaried would bring the recipients back into step.
+        HttpTransactFine::jitter_cache_control(s, outgoing_response);
         break;
 
       case HTTPStatus::PRECONDITION_FAILED:
